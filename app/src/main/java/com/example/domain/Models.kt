@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.core.hybrid.HybridStatus
+import com.example.core.hybrid.TrustedAutoStatus
 
 enum class AppTab {
     RADIO,
@@ -201,4 +202,5 @@ data class TronTalkUiState(
     val showCallSignDialog: Boolean = false,
     val hybrid: HybridStatus = HybridStatus(),
     val voiceRelay: VoiceRelayStatus = VoiceRelayStatus(),
+    val trustedAuto: TrustedAutoStatus = TrustedAutoStatus(),
 )

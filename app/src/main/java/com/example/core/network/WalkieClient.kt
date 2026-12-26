@@ -36,9 +36,11 @@ class WalkieClient(
     private val peerId: String,
     private val callbacks: Callbacks,
     private val localNetwork: Network? = null,
+    private val expectedRootId: String? = null,
 ) {
     interface Callbacks {
         fun onConnected(hostIp: String, roomName: String)
+        fun onTrustedRootVerified(rootId: String) {}
         fun onConnecting(message: String)
         fun onDisconnected(reason: String, hostShutdown: Boolean)
         fun onLatencyUpdated(latencyMs: Int)
@@ -62,6 +64,7 @@ class WalkieClient(
     private var hostAddress: InetAddress? = null
     private var hostAudioPort: Int = HotspotInfo.DEFAULT_AUDIO_PORT
     private var roomKey: SecretKeySpec? = null
+    private var pinnedRootId: String? = expectedRootId
     private val audioSeq = AtomicInteger(0)
 
     @Volatile
@@ -90,6 +93,7 @@ class WalkieClient(
         currentCallSign = callSign
         currentChannel = channel
         roomKey = RoomCrypto.deriveKey(roomCode)
+        pinnedRootId = expectedRootId
 
         connectionJob = scope.launch {
             var attempt = 0
@@ -115,6 +119,14 @@ class WalkieClient(
         }
     }
 
+    fun setAutoReconnectEnabled(enabled: Boolean) { autoReconnect = enabled }
+
+    private fun rejectRoot(reason: String): Boolean {
+        manualDisconnect = true
+        callbacks.onDisconnected(reason, hostShutdown = true)
+        return true
+    }
+
     private fun runSingleSession(hostIp: String, controlPort: Int, roomCode: String): Boolean {
         var hostRequestedShutdown = false
         try {
@@ -135,6 +147,14 @@ class WalkieClient(
             val challenge = Protocol.readJsonFrame(input) ?: return false
             if (challenge.optString("type") != "CHALLENGE") return false
             val nonce = challenge.optString("nonce")
+            val rootId = challenge.optString("rootSessionId")
+            val rootProof = challenge.optString("rootProof")
+            val extensionPresent = rootId.isNotBlank() || rootProof.isNotBlank()
+            val rootVerified = extensionPresent && RoomCrypto.verifyHostProof(roomCode, rootId, nonce, rootProof)
+            if ((extensionPresent && !rootVerified) || (pinnedRootId != null && (!rootVerified || rootId != pinnedRootId))) {
+                return rejectRoot("Identitas Host tidak cocok. Sambungkan ulang secara manual.")
+            }
+            val clientNonce = RoomCrypto.generateNonceHex()
             val roomName = challenge.optString("roomName", "HOST")
             hostAudioPort = challenge.optInt("audioPort", HotspotInfo.DEFAULT_AUDIO_PORT)
             if (hostAudioPort !in 1..65535) return false
@@ -146,6 +166,7 @@ class WalkieClient(
                 JSONObject()
                     .put("type", "JOIN")
                     .put("peerId", peerId)
+                    .put("clientNonce", clientNonce)
                     .put("callSign", currentCallSign)
                     .put("channel", currentChannel)
                     .put("udpPort", localUdp.localPort)
@@ -160,6 +181,14 @@ class WalkieClient(
                     return true
                 }
                 "JOIN_OK" -> {
+                    if (rootVerified) {
+                        if (resp.optString("rootSessionId") != rootId ||
+                            !RoomCrypto.verifyHostProof(roomCode, rootId, nonce, resp.optString("rootProof"), clientNonce, peerId)) {
+                            return rejectRoot("Bukti Host tidak valid. Sambungkan ulang secara manual.")
+                        }
+                        pinnedRootId = rootId
+                        callbacks.onTrustedRootVerified(rootId)
+                    }
                     callbacks.onConnected(hostIp, roomName)
                 }
                 else -> return false

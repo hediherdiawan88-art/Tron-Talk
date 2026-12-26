@@ -76,10 +76,20 @@ class VoiceRelayBridgeTest {
             udp.soTimeout = 3000
             challenge = Protocol.readJsonFrame(input)!!
             remoteAudioPort = challenge.optInt("audioPort")
+            val clientNonce = RoomCrypto.generateNonceHex()
             send(JSONObject().put("type", "JOIN").put("peerId", id).put("callSign", id)
-                .put("channel", channel).put("udpPort", udp.localPort)
+                .put("clientNonce", clientNonce).put("channel", channel).put("udpPort", udp.localPort)
                 .put("proof", RoomCrypto.computeAuthProof(roomCode, challenge.optString("nonce"), id)))
-            joined = Protocol.readJsonFrame(input)?.optString("type") == "JOIN_OK"
+            val response = Protocol.readJsonFrame(input)
+            joined = response?.optString("type") == "JOIN_OK"
+            if (joined) {
+                val rootId = challenge.optString("rootSessionId")
+                val nonce = challenge.optString("nonce")
+                val confirmed = requireNotNull(response)
+                assertEquals(rootId, confirmed.optString("rootSessionId"))
+                assertTrue(RoomCrypto.verifyHostProof(roomCode, rootId, nonce, challenge.optString("rootProof")))
+                assertTrue(RoomCrypto.verifyHostProof(roomCode, rootId, nonce, confirmed.optString("rootProof"), clientNonce, id))
+            }
         }
         fun send(msg: JSONObject) = Protocol.writeJsonFrame(out, msg)
         fun until(type: String): JSONObject {
@@ -111,6 +121,7 @@ class VoiceRelayBridgeTest {
             Member(rootIp, port, "direct-D").use { direct ->
                 Member(ip(2), relay.controlPort, "leaf-C").use { leaf ->
                     assertTrue(direct.joined && leaf.joined)
+                    assertEquals(direct.challenge.optString("rootSessionId"), leaf.challenge.optString("rootSessionId"))
                     assertEquals(1, leaf.challenge.optJSONArray("relayPath")!!.length())
                     leaf.request()
                     leaf.until("PTT_GRANT")

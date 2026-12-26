@@ -51,6 +51,20 @@ object RoomCrypto {
         )
     }
 
+    // Domain-separated host authentication, bound to the running room session and nonce.
+    fun hostProof(roomCode: String, rootId: String, nonce: String, clientNonce: String = "", peerId: String = ""): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(roomCode.trim().toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val message = listOf("TRONTALK_ROOT_V2", rootId, nonce, clientNonce, peerId).joinToString("|")
+        return mac.doFinal(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyHostProof(roomCode: String, rootId: String, nonce: String, candidate: String, clientNonce: String = "", peerId: String = ""): Boolean {
+        if (!rootId.matches(Regex("[a-f0-9-]{36}")) || !nonce.matches(Regex("[a-f0-9]{32}")) || !candidate.matches(Regex("[a-f0-9]{64}"))) return false
+        return MessageDigest.isEqual(hostProof(roomCode, rootId, nonce, clientNonce, peerId).toByteArray(Charsets.UTF_8),
+            candidate.toByteArray(Charsets.UTF_8))
+    }
+
     fun encrypt(plain: ByteArray, key: SecretKeySpec, aad: ByteArray? = null): ByteArray {
         val iv = ByteArray(GCM_IV_BYTES)
         secureRandom.nextBytes(iv)

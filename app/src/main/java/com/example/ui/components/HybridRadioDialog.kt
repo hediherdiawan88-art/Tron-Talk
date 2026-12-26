@@ -77,12 +77,16 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
     }
 
     var relayManual by remember { mutableStateOf(false) }
+    var relayAutoPending by remember { mutableStateOf(false) }
     val relayPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.all { it }) vm.startVoiceRelay(relayManual)
-        else vm.reportHybridStatus("Izin Wi-Fi/jaringan lokal diperlukan untuk relay.")
+        if (granted.isNotEmpty() && granted.values.all { it }) {
+            if (relayAutoPending) vm.setAutoRelayEnabled(true) else vm.startVoiceRelay(relayManual)
+        } else vm.reportHybridStatus("Izin Wi-Fi/jaringan lokal diperlukan untuk relay.")
+        relayAutoPending = false
     }
-    fun requestRelay(manual: Boolean) {
+    fun requestRelay(manual: Boolean, automatic: Boolean = false) {
         relayManual = manual
+        relayAutoPending = automatic
         val needed = buildList {
             if (!manual) {
                 val wifiPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
@@ -90,7 +94,10 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
             }
             if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) add("android.permission.ACCESS_LOCAL_NETWORK")
         }
-        if (needed.isEmpty()) vm.startVoiceRelay(manual) else relayPermissions.launch(needed.toTypedArray())
+        if (needed.isEmpty()) {
+            if (automatic) vm.setAutoRelayEnabled(true) else vm.startVoiceRelay(manual)
+            relayAutoPending = false
+        } else relayPermissions.launch(needed.toTypedArray())
     }
 
     AlertDialog(
@@ -121,6 +128,21 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
                     OutlinedButton(onClick = vm::connectConfiguredOnline, modifier = Modifier.fillMaxWidth()) { Text("Hubungkan Online") }
                 }
                 OutlinedButton(onClick = vm::returnToLocal, modifier = Modifier.fillMaxWidth()) { Text("Kembali ke Host Lokal") }
+                HorizontalDivider()
+                Text("CONNECT & FORGET · UJI", style = MaterialTheme.typography.titleMedium)
+                val auto = state.trustedAuto
+                Text(auto.status, color = if (auto.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = auto.enabled, enabled = auto.verified || auto.enabled,
+                        onCheckedChange = vm::setTrustedAuto)
+                    Text("Sambung ulang otomatis ke ruang ini", Modifier.padding(top = 12.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Switch(checked = auto.relayEnabled, enabled = auto.enabled,
+                        onCheckedChange = { if (it) requestRelay(false, true) else vm.setAutoRelayEnabled(false) })
+                    Text("Aktifkan relay otomatis jika Wi-Fi + AP mendukung", Modifier.padding(top = 12.dp))
+                }
+                Text("Pairing awal dan pilihan Wi-Fi tetap oleh pengguna. Hanya ruang Host Alpha04 yang terverifikasi; tidak memindai atau bergabung ke ruang acak. Aktif selama aplikasi hidup (latar hanya dengan layanan radio aktif). STOP membatalkan.", style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
                 Text("RELAY SUARA MULTI-HOP · UJI", style = MaterialTheme.typography.titleMedium)
                 val relay = state.voiceRelay

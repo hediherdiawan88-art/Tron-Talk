@@ -180,11 +180,13 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 viewModel.onAppPaused()
             } else if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
                 syncPermissions()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) viewModel.onAppResumed()
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer); viewModel.onAppPaused() }
     }
 
     LaunchedEffect(state.snackbarEvent) {

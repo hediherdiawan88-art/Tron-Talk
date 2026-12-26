@@ -215,6 +215,8 @@ class WalkieHostServer(
         }
     }
 
+    private val rootSessionId = UUID.randomUUID().toString()
+
     private fun handleClientSocket(socket: Socket) {
         var session: ClientSession? = null
         try {
@@ -230,6 +232,8 @@ class WalkieHostServer(
                 JSONObject()
                     .put("type", "CHALLENGE")
                     .put("nonce", nonce)
+                    .put("rootSessionId", rootSessionId)
+                    .put("rootProof", RoomCrypto.hostProof(roomCode, rootSessionId, nonce))
                     .put("roomName", roomName)
                     .put("audioPort", audioPort),
             )
@@ -283,6 +287,8 @@ class WalkieHostServer(
                     .put("type", "JOIN_OK")
                     .put("peerId", peerId)
                     .put("roomName", roomName)
+                    .put("rootSessionId", rootSessionId)
+                    .put("rootProof", RoomCrypto.hostProof(roomCode, rootSessionId, nonce, joinReq.optString("clientNonce"), peerId))
                     .put("audioPort", audioPort),
             )
 

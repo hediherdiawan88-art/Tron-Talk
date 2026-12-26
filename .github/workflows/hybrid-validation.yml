@@ -63,6 +63,12 @@ jobs:
           assert int(suite.get("tests", "0")) >= 2
           assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
           print("VoiceRelayBridgeTest:", suite.get("tests"), "tests passed (real TCP/UDP, root PTT, encrypted audio, 2-hop chain)")
+          auto = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*TrustedAutoPolicyTest.xml"))
+          assert len(auto) == 1, "TrustedAutoPolicyTest missing"
+          suite = ET.parse(auto[0]).getroot()
+          assert int(suite.get("tests", "0")) >= 4
+          assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
+          print("TrustedAutoPolicyTest:", suite.get("tests"), "tests passed")
           PY
       - name: Verify package and signature before upload
         shell: bash
@@ -71,13 +77,13 @@ jobs:
           APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
           test -n "$APK"
           "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > /tmp/tron-badging.txt
-          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridrelay'" /tmp/tron-badging.txt
-          grep -F "application-label:'TRON TALK 2.0 UJI RELAY'" /tmp/tron-badging.txt
+          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridauto'" /tmp/tron-badging.txt
+          grep -F "application-label:'TRON TALK 2.0 UJI AUTO'" /tmp/tron-badging.txt
           "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
       - uses: actions/upload-artifact@v6
         if: success()
         with:
-          name: Tron-Talk-2.0-alpha03-relay-debug
+          name: Tron-Talk-2.0-alpha04-auto-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7

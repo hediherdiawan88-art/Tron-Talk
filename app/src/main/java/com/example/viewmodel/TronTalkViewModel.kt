@@ -13,6 +13,9 @@ import androidx.core.content.ContextCompat
 import com.example.core.hybrid.HybridMode
 import com.example.core.hybrid.HybridPolicy
 import com.example.core.hybrid.LocalRoom
+import com.example.core.hybrid.TrustedLocalSession
+import com.example.core.hybrid.TrustedAutoPolicy
+import com.example.core.hybrid.TrustedAutoStatus
 import com.example.core.hybrid.OnlineRoom
 import com.example.core.hybrid.RadioForegroundService
 import com.example.core.hybrid.online.InternetRelayClient
@@ -103,6 +106,176 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     private var fallbackJob: Job? = null
     private var preferLocalJob: Job? = null
     private var lastTransportSwitch = 0L
+    @Volatile private var trustedRoom: TrustedLocalSession? = null
+    private var trustedAutoJob: Job? = null
+    private var appVisible = false
+    private var autoRelayAttempts = 0
+    private var nextRelayAttempt = 0L
+    private var relayStableSince = 0L
+
+    private fun autoStatus(message: String) {
+        _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(status = message)) }
+    }
+
+    private fun disableTrustedAuto(message: String, forget: Boolean = false) {
+        trustedAutoJob?.cancel()
+        trustedAutoJob = null
+        autoRelayAttempts = 0
+        nextRelayAttempt = 0L
+        relayStableSince = 0L
+        if (forget) trustedRoom = null
+        _uiState.update {
+            it.copy(trustedAuto = TrustedAutoStatus(verified = trustedRoom != null, status = message))
+        }
+    }
+
+    // Explicit per-running-room opt-in. Legacy radio links remain manually usable.
+    fun setTrustedAuto(enabled: Boolean) {
+        if (!enabled) {
+            val hadAutoRelay = _uiState.value.trustedAuto.relayEnabled
+            disableTrustedAuto("Otomatis dihentikan; koneksi sekarang tetap aktif.")
+            walkieClient?.setAutoReconnectEnabled(false)
+            if (hadAutoRelay) stopVoiceRelayInternal()
+            return
+        }
+        val target = trustedRoom
+        if (target == null || _uiState.value.connectionRole != ConnectionRole.CLIENT ||
+            _uiState.value.connectionState != ConnectionState.CONNECTED ||
+            directInUse || localNetworkFor(target.endpoint.ip) == null) {
+            autoStatus("Gabung ke Host Alpha04 lewat Wi-Fi lokal terlebih dahulu.")
+            return
+        }
+        walkieClient?.setAutoReconnectEnabled(false)
+        _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(enabled = true, verified = true,
+            status = "Otomatis aktif · hanya ruang terverifikasi ini")) }
+        startTrustedAutoMonitor()
+    }
+
+    fun setAutoRelayEnabled(enabled: Boolean) {
+        if (!enabled) {
+            _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(relayEnabled = false)) }
+            stopVoiceRelayInternal()
+            return
+        }
+        if (!_uiState.value.trustedAuto.enabled || !autoRelayPermission()) {
+            autoStatus("Aktifkan Connect & Forget dan beri izin Wi-Fi untuk relay otomatis.")
+            return
+        }
+        autoRelayAttempts = 0
+        nextRelayAttempt = 0L
+        relayStableSince = 0L
+        _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(relayEnabled = true,
+            status = "Otomatis aktif · relay akan dimulai saat jalur lokal siap")) }
+    }
+
+    private fun localPermission(): Boolean =
+        Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(appContext, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+
+    private fun autoRelayPermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+        return Build.VERSION.SDK_INT >= 26 && localPermission() &&
+            ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    // Candidate discovery is restricted to the saved endpoint and gateways of active Wi-Fi.
+    // No LAN sweep, Wi-Fi switching or association; verify root proof before sending JOIN.
+    private fun trustedCandidates(target: TrustedLocalSession): List<LocalRoom> {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val gateways = runCatching {
+            cm.allNetworks.filter { n ->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }.flatMap { n ->
+                cm.getLinkProperties(n)?.routes.orEmpty().filter { it.isDefaultRoute }.mapNotNull { route ->
+                    (route.gateway as? Inet4Address)?.takeIf { it.isSiteLocalAddress }?.hostAddress
+                }
+            }
+        }.getOrDefault(emptyList())
+        return (listOf(target.endpoint) + gateways.map { target.endpoint.copy(ip = it, port = HotspotInfo.DEFAULT_CONTROL_PORT) })
+            .distinctBy { it.ip to it.port }.take(4)
+    }
+
+    private suspend fun findTrustedEndpoint(target: TrustedLocalSession): LocalRoom? = withContext(Dispatchers.IO) {
+        trustedCandidates(target).firstOrNull { candidate ->
+            val network = localNetworkFor(candidate.ip) ?: return@firstOrNull false
+            runCatching {
+                network.socketFactory.createSocket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(candidate.ip, candidate.port), 700)
+                    socket.soTimeout = 900
+                    val challenge = Protocol.readJsonFrame(java.io.DataInputStream(socket.getInputStream())) ?: return@use false
+                    val root = challenge.optString("rootSessionId")
+                    challenge.optString("type") == "CHALLENGE" && TrustedAutoPolicy.sameRoot(target.rootId, root,
+                        RoomCrypto.verifyHostProof(candidate.code, root, challenge.optString("nonce"), challenge.optString("rootProof")))
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun startTrustedAutoMonitor() {
+        if (trustedAutoJob?.isActive == true) return
+        trustedAutoJob = viewModelScope.launch {
+            var failures = 0
+            var nextAttempt = 0L
+            while (isActive && _uiState.value.trustedAuto.enabled) {
+                delay(2_000L)
+                val target = trustedRoom ?: break
+                val state = _uiState.value
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!TrustedAutoPolicy.mayWork(state.trustedAuto.enabled, appVisible, state.hybrid.backgroundActive,
+                    !pttHeld && state.radioState == RadioTxState.STANDBY, localPermission())) {
+                    if (!appVisible && !state.hybrid.backgroundActive) delay(8_000L)
+                    continue
+                }
+                val localConnected = state.connectionRole == ConnectionRole.CLIENT && state.connectionState == ConnectionState.CONNECTED
+                if (localConnected) {
+                    failures = 0
+                    nextAttempt = 0L
+                    if (state.trustedAuto.relayEnabled) {
+                        if (state.voiceRelay.active) {
+                            if (relayStableSince == 0L) relayStableSince = now
+                            if (now - relayStableSince > 60_000L) autoRelayAttempts = 0
+                        } else if (!state.voiceRelay.starting) {
+                            relayStableSince = 0L
+                            if (TrustedAutoPolicy.relayAllowed(autoRelayAttempts, true, autoRelayPermission()) && now >= nextRelayAttempt) {
+                                autoRelayAttempts++
+                                nextRelayAttempt = now + 35_000L
+                                startVoiceRelay()
+                            } else if (autoRelayAttempts >= TrustedAutoPolicy.MAX_RELAY_ATTEMPTS || !autoRelayPermission()) {
+                                _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(relayEnabled = false,
+                                    status = "Relay otomatis dijeda; periksa STA/AP dan izin, lalu aktifkan kembali. Reconnect tetap aktif.")) }
+                            }
+                        }
+                    }
+                    continue
+                }
+                relayStableSince = 0L
+                if (state.connectionState == ConnectionState.CONNECTING && state.connectionRole == ConnectionRole.CLIENT) continue
+                if (state.connectionRole == ConnectionRole.HOST || state.connectionRole == ConnectionRole.SIMULATION ||
+                    state.hybrid.mode == HybridMode.ONLINE_ONLY) continue
+                if (state.connectionRole == ConnectionRole.ONLINE && state.connectionState == ConnectionState.CONNECTED &&
+                    now - lastTransportSwitch < 30_000L) continue
+                if (now < nextAttempt) continue
+                val candidate = findTrustedEndpoint(target)
+                // Recheck consent, room, activity and PTT after IO.
+                val latest = _uiState.value
+                if (trustedRoom?.rootId != target.rootId || !TrustedAutoPolicy.mayWork(latest.trustedAuto.enabled, appVisible,
+                    latest.hybrid.backgroundActive, !pttHeld && latest.radioState == RadioTxState.STANDBY, localPermission())) continue
+                if (latest.connectionRole == ConnectionRole.CLIENT && latest.connectionState == ConnectionState.CONNECTED) continue
+                failures++
+                nextAttempt = android.os.SystemClock.elapsedRealtime() + TrustedAutoPolicy.retryDelayMs(failures) +
+                    Random.nextLong(250L, 1300L)
+                if (candidate != null) {
+                    autoStatus("Host terverifikasi ditemukan; menghubungkan ulang…")
+                    connectLocal(candidate.ip, candidate.port, candidate.code, target.rootId)
+                } else {
+                    autoStatus("Menunggu ruang yang sama · sambungkan Wi-Fi yang diundang. Host baru perlu pairing manual.")
+                    if (latest.hybrid.mode == HybridMode.AUTO && latest.connectionRole != ConnectionRole.ONLINE && internetValidated()) {
+                        configuredOnline?.let { connectOnline(it, preserveTrustedAuto = true) }
+                    }
+                }
+            }
+        }
+    }
+
     private var locationSignal: CancellationSignal? = null
     private var locationEpoch = 0
     private var pendingPttTimeout: Job? = null
@@ -203,7 +376,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         } else {
             configuredOnline = null
             fallbackJob?.cancel()
-            if (_uiState.value.connectionRole == ConnectionRole.ONLINE) stopAllConnections()
+            if (_uiState.value.connectionRole == ConnectionRole.ONLINE) resetConnections(_uiState.value.trustedAuto.enabled)
         }
         hybridUpdate { it.copy(mode = mode, onlineConfigured = configuredOnline != null, status =
             when(mode) { HybridMode.LOCAL_ONLY -> "Lokal saja"; HybridMode.AUTO -> "Auto: utamakan lokal, fallback bila Host hilang"; HybridMode.ONLINE_ONLY -> "Online siap dihubungkan" }) }
@@ -251,7 +424,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             reportHybridStatus("Relay memerlukan jalur Wi-Fi upstream yang masih terhubung (bukan seluler/VPN).")
             return
         }
-        stopVoiceRelay()
+        stopVoiceRelayInternal()
         val epoch = ++relayEpoch
         val clientEpoch = transportEpoch
         _uiState.update { it.copy(voiceRelay = VoiceRelayStatus(starting = true, upstreamIp = local.ip, status = "Menyiapkan dua jalur Wi-Fi…")) }
@@ -263,11 +436,11 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         fun onApReady(result: HotspotManager.HotspotResult) {
             if (epoch != relayEpoch) return
             if (!result.success || result.hostIp.isBlank()) {
-                stopVoiceRelay(result.fallbackNote ?: "IP hotspot relay belum ditemukan.")
+                stopVoiceRelayInternal(result.fallbackNote ?: "IP hotspot relay belum ditemukan.")
                 return
             }
             if (!available()) {
-                stopVoiceRelay("Wi-Fi upstream terputus saat hotspot dinyalakan. HP perlu Wi-Fi STA + AP bersamaan.")
+                stopVoiceRelayInternal("Wi-Fi upstream terputus saat hotspot dinyalakan. HP perlu Wi-Fi STA + AP bersamaan.")
                 return
             }
             val upstream = runCatching { InetAddress.getByName(local.ip) }.getOrNull()
@@ -281,7 +454,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 upstreamLinks.any { localPrefixMatches(it.address.address, downstream.address, it.prefixLength) } ||
                 downLinks.any { it.address is Inet4Address && localPrefixMatches(it.address.address, upstream.address, it.networkPrefixLength.toInt()) }
             if (overlap || upstream == null || downstream == null) {
-                stopVoiceRelay("Subnet Wi-Fi upstream dan hotspot relay bertumpuk; gunakan dua jaringan lokal yang berbeda.")
+                stopVoiceRelayInternal("Subnet Wi-Fi upstream dan hotspot relay bertumpuk; gunakan dua jaringan lokal yang berbeda.")
                 return
             }
             val bridge = VoiceRelayBridge(
@@ -296,7 +469,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 listener = { message, members ->
                     viewModelScope.launch {
                         if (epoch == relayEpoch) {
-                            if (message.contains("berhenti")) stopVoiceRelay(message)
+                            if (message.contains("berhenti")) stopVoiceRelayInternal(message)
                             else _uiState.update { it.copy(voiceRelay = it.voiceRelay.copy(members = members, status = message)) }
                         }
                     }
@@ -307,7 +480,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 val error = withContext(Dispatchers.IO) { runCatching { bridge.start() }.exceptionOrNull() }
                 if (epoch != relayEpoch) { bridge.close(); return@launch }
                 if (error != null || !available()) {
-                    stopVoiceRelay("Relay gagal: " + (error?.message ?: "jalur Wi-Fi upstream hilang"))
+                    stopVoiceRelayInternal("Relay gagal: " + (error?.message ?: "jalur Wi-Fi upstream hilang"))
                     return@launch
                 }
                 _uiState.update { it.copy(voiceRelay = VoiceRelayStatus(
@@ -320,7 +493,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                         delay(1500)
                         val stillAssigned = Protocol.getLocalIpv4Candidates().contains(result.hostIp)
                         if (!available() || !stillAssigned) {
-                            stopVoiceRelay("Relay dihentikan: koneksi upstream atau hotspot downstream hilang.")
+                            stopVoiceRelayInternal("Relay dihentikan: koneksi upstream atau hotspot downstream hilang.")
                             break
                         }
                     }
@@ -331,7 +504,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         else relayHotspotManager.startHotspot(::onApReady)
     }
 
-    fun stopVoiceRelay(message: String = "Relay suara nonaktif") {
+    fun stopVoiceRelay() {
+        _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(relayEnabled = false)) }
+        stopVoiceRelayInternal()
+    }
+
+    private fun stopVoiceRelayInternal(message: String = "Relay suara nonaktif") {
         relayEpoch++
         relayStartJob?.cancel()
         relayStartJob = null
@@ -345,6 +523,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     private fun startPreferLocalMonitor(epoch: Int) {
         preferLocalJob?.cancel()
+        if (_uiState.value.trustedAuto.enabled) return
         preferLocalJob = viewModelScope.launch {
             while (isActive && epoch == transportEpoch && _uiState.value.hybrid.mode == HybridMode.AUTO) {
                 delay(15000L)
@@ -402,9 +581,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             connectOnline(target)
         }
     }
-    private fun connectOnline(target: OnlineRoom) {
+    private fun connectOnline(target: OnlineRoom, preserveTrustedAuto: Boolean = false) {
         if (!internetValidated()) { reportHybridStatus("Internet belum tervalidasi. Mode lokal tetap tersedia."); return }
-        stopAllConnections()
+        resetConnections(preserveTrustedAuto)
         val epoch = transportEpoch
         _uiState.update { it.copy(connectionRole = ConnectionRole.ONLINE, connectionState = ConnectionState.CONNECTING,
             connectionMessage = "Menghubungkan relay WSS...", signalBars = 0) }
@@ -435,7 +614,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                     signalBars = 0, radioState = RadioTxState.STANDBY, activeSpeakerCallSign = null) }
                 reportHybridStatus(reason)
                 val local = lastLocal
-                if (!hostShutdown && _uiState.value.hybrid.mode == HybridMode.AUTO && local != null && !internetValidated()) {
+                if (!hostShutdown && !_uiState.value.trustedAuto.enabled && _uiState.value.hybrid.mode == HybridMode.AUTO && local != null && !internetValidated()) {
                     viewModelScope.launch {
                         if (epoch == transportEpoch) {
                             reportHybridStatus("Internet hilang; mencoba kembali Host lokal.")
@@ -857,7 +1036,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         connectToHost(parsed.hostIp, parsed.controlPort, parsed.roomCode)
     }
 
-    fun connectToHost(hostIp: String, controlPort: Int, roomCode: String) {
+    fun connectToHost(hostIp: String, controlPort: Int, roomCode: String) = connectLocal(hostIp, controlPort, roomCode, null)
+
+    private fun connectLocal(hostIp: String, controlPort: Int, roomCode: String, expectedRoot: String?) {
         val cleanIp = hostIp.trim()
         val cleanCode = roomCode.trim().uppercase()
         val octets = cleanIp.split('.')
@@ -870,17 +1051,36 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        stopAllConnections()
+        val boundNetwork = localNetworkFor(cleanIp)
+        if (expectedRoot != null && boundNetwork == null) return
+        resetConnections(expectedRoot != null)
         val epoch = transportEpoch
-        lastLocal = LocalRoom(cleanIp, controlPort, cleanCode)
-        updateSettings { it.copy(lastHostIp = cleanIp, lastRoomCode = "") }
-
+        val requestedRoom = LocalRoom(cleanIp, controlPort, cleanCode)
+        if (expectedRoot == null) {
+            lastLocal = requestedRoom
+            updateSettings { it.copy(lastHostIp = cleanIp, lastRoomCode = "") }
+        }
+        var verifiedForJoin: String? = null
         val client = WalkieClient(
             peerId = peerId,
-            localNetwork = localNetworkFor(cleanIp),
+            localNetwork = boundNetwork,
+            expectedRootId = expectedRoot,
             callbacks = object : WalkieClient.Callbacks {
+                override fun onTrustedRootVerified(rootId: String) {
+                    if (epoch == transportEpoch) verifiedForJoin = rootId
+                }
                 override fun onConnected(hostIp: String, roomName: String) {
                     if (epoch != transportEpoch) return
+                    val verified = verifiedForJoin
+                    if (verified != null) {
+                        trustedRoom = TrustedLocalSession(verified, requestedRoom)
+                        lastLocal = requestedRoom
+                        _uiState.update { it.copy(trustedAuto = it.trustedAuto.copy(verified = true,
+                            status = if (it.trustedAuto.enabled) "Otomatis aktif · ruang terverifikasi tersambung" else "Ruang terverifikasi · Connect & Forget tersedia")) }
+                    } else {
+                        trustedRoom = null
+                        _uiState.update { it.copy(trustedAuto = TrustedAutoStatus(status = "Host lama: koneksi manual tersedia, otomatis aman memerlukan Alpha04")) }
+                    }
                     _uiState.update {
                         it.copy(
                             connectionRole = ConnectionRole.CLIENT,
@@ -898,6 +1098,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
                 override fun onConnecting(message: String) {
                     if (epoch != transportEpoch) return
+                    verifiedForJoin = null
                     _uiState.update {
                         it.copy(
                             connectionRole = ConnectionRole.CLIENT,
@@ -911,7 +1112,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                     if (epoch != transportEpoch) return
                     viewModelScope.launch {
                         if (epoch == transportEpoch && (_uiState.value.voiceRelay.active || _uiState.value.voiceRelay.starting)) {
-                            stopVoiceRelay("Relay dihentikan: Host upstream terputus.")
+                            stopVoiceRelayInternal("Relay dihentikan: Host upstream terputus.")
+                        }
+                        if (epoch == transportEpoch && hostShutdown && _uiState.value.trustedAuto.enabled) {
+                            disableTrustedAuto("Host berhenti atau identitas berubah. Gabung manual kembali.", forget = true)
                         }
                     }
                     pttHeld = false
@@ -930,7 +1134,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                             hostDisconnectAlert = reason,
                         )
                     }
-                    maybeFallback(hostShutdown)
+                    if (!_uiState.value.trustedAuto.enabled) maybeFallback(hostShutdown)
                 }
 
                 override fun onLatencyUpdated(latencyMs: Int) {
@@ -1029,7 +1233,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             roomCode = cleanCode,
             callSign = _uiState.value.settings.callSign,
             channel = _uiState.value.currentChannel,
-            enableAutoReconnect = _uiState.value.settings.autoReconnect,
+            enableAutoReconnect = expectedRoot == null && _uiState.value.settings.autoReconnect,
         )
     }
 
@@ -1160,9 +1364,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun stopAllConnections() {
+    fun stopAllConnections() = resetConnections(false)
+
+    private fun resetConnections(keepTrustedAuto: Boolean) {
         transportEpoch++
-        stopVoiceRelay()
+        if (!keepTrustedAuto) disableTrustedAuto("Otomatis nonaktif", forget = true)
+        stopVoiceRelayInternal()
         preferLocalJob?.cancel()
         preferLocalJob = null
         if (directInUse) { directInUse = false; wifiDirectLink.disconnect() }
@@ -1478,7 +1685,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun onAppResumed() { appVisible = true }
+
     fun onAppPaused() {
+        appVisible = false
         // Safety requirement: always stop microphone when app leaves foreground
         if (pttHeld) releasePtt()
         else stopTransmitImmediate()
