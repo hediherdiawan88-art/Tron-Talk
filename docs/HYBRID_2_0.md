@@ -49,3 +49,6 @@ Branch masih menggunakan SDK 37, Gradle 9.3.1 dan AGP 9.1.1. Plugin cloud yang t
 - Uji JVM codec/protocol, jitter, mesh control dan kebijakan fallback: **14/14 lulus**.
 - Build penuh lokal terhambat konfigurasi direktori Android SDK/AGP pada lingkungan build; belum ada APK yang diklaim berhasil.
 - Workflow CI branch ini mencoba pengujian SDK dan build debug tanpa deploy/server produksi atau signing key release. Cek status di Actions.
+
+### Perbaikan CI alpha
+Run pertama 51932761357 berhenti sebelum kompilasi Android karena `sdkmanager` belum tersedia. Workflow now bootstraps command-line tools, verifies SDK 37.0, enables the already declared OkHttp dependency for the relay adapter, and verifies the packaged APK identity and certificate. Debug alpha memakai application ID `com.aistudio.trontalk.rtxqvk.hybrid` dan label `TRON TALK 2.0 UJI` agar tidak menimpa aplikasi 1.0. Debug signing bersifat uji dan dapat berbeda pada runner yang baru; tidak ada release keystore yang disimpan.

@@ -35,14 +35,34 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
+      - name: Bootstrap Android command-line tools
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: "15859902"
+          packages: ""
       - name: Install Android SDK 37
         shell: bash
         run: |
+          command -v sdkmanager
+          sdkmanager --version
           sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
-      - name: Run Android unit tests and build unsigned-release-free debug APK
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          test -f "$SDK_ROOT/platforms/android-37.0/android.jar"
+          test -x "$SDK_ROOT/build-tools/37.0.0/apksigner"
+      - name: Run Android unit tests and build separate debug APK
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify package and signature before upload
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
+          test -n "$APK"
+          "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > /tmp/tron-badging.txt
+          grep -F "package: name=\x27com.aistudio.trontalk.rtxqvk.hybrid\x27" /tmp/tron-badging.txt
+          grep -F "application-label:\x27TRON TALK 2.0 UJI\x27" /tmp/tron-badging.txt
+          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
       - uses: actions/upload-artifact@v6
         if: success()
         with:
