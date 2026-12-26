@@ -1,0 +1,52 @@
+<resources>
+    <string name="app_name">TRON TALK</string>
+    <string name="app_subtitle">Offline Walkie-Talkie</string>
+    <string name="tab_radio">RADIO</string>
+    <string name="tab_connect">KONEKSI</string>
+    <string name="tab_roster">ANGGOTA</string>
+    <string name="tab_settings">SETELAN</string>
+
+    <string name="ptt_label">PUSH TO TALK</string>
+    <string name="ptt_hint_standby">Tahan untuk bicara</string>
+    <string name="ptt_hint_tx">Melepas untuk dengar</string>
+    <string name="ptt_hint_rx">Sedang menerima</string>
+    <string name="ptt_hint_busy">Channel sibuk</string>
+
+    <string name="status_standby">STANDBY</string>
+    <string name="status_tx">TX</string>
+    <string name="status_rx">RX</string>
+    <string name="status_busy">CHANNEL BUSY</string>
+    <string name="sim_badge">SIMULASI</string>
+
+    <string name="action_call">CALL</string>
+    <string name="action_ch_up">CH+</string>
+    <string name="action_ch_down">CH−</string>
+    <string name="action_send">Kirim</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_connect">Gabung</string>
+    <string name="action_disconnect">Putus</string>
+    <string name="action_host_start">Mulai Host</string>
+    <string name="action_host_stop">Stop Host</string>
+    <string name="action_scan_qr">Scan QR</string>
+    <string name="action_scan_lan">Pindai LAN</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_guide">Panduan &amp; Arsitektur</string>
+    <string name="action_grant_permission">Berikan Izin</string>
+
+    <string name="cd_speaker_grille">Kisi speaker radio</string>
+    <string name="cd_led_indicator">Indikator LED status radio</string>
+    <string name="cd_qr_code">Kode QR untuk bergabung ke ruangan</string>
+    <string name="cd_volume_knob">Knob volume putar</string>
+    <string name="cd_waveform">Gelombang audio langsung</string>
+    <string name="cd_mesh_banner">Ilustrasi komunikasi radio lokal</string>
+    <string name="cd_chassis_texture">Tekstur bodi perangkat radio</string>
+    <string name="cd_close">Tutup</string>
+    <string name="cd_edit_callsign">Ubah call sign</string>
+    <string name="cd_refresh">Segarkan</string>
+    <string name="cd_back">Kembali</string>
+
+    <string name="host_disconnect_alert">Koneksi Host terputus. Transmisi dihentikan otomatis.</string>
+    <string name="mic_permission_needed">Izin mikrofon diperlukan untuk mengirim suara saat PTT ditekan.</string>
+    <string name="camera_permission_needed">Izin kamera diperlukan untuk memindai QR code Host.</string>
+    <string name="wifi_permission_needed">Izin Wi-Fi/Lokasi diperlukan untuk hotspot lokal &amp; pencarian perangkat.</string>
+</resources>
