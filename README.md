@@ -80,3 +80,7 @@ Font, dependency, Gradle Wrapper dan aset pihak ketiga tetap tunduk pada lisensi
 ### Uji Hybrid 2.0
 
 Versi alpha mencakup Host/Client offline, Wi-Fi Direct, relay suara terarah antar-subnet (alpha03), dan opsi server relay WSS. Lihat [panduan dan batas pengujian](docs/HYBRID_2_0.md). Multi-hop Wi-Fi membutuhkan perangkat STA+AP bersamaan, bukan mesh otomatis BLE/NAN.
+
+## Connect & Forget research
+
+See [the seven-repository reference audit](docs/REFERENCE_AUDIT.md) for design decisions, licensing and limitations. For pairing, reconnect, automatic relay and three-device test steps see [Hybrid 2.0](docs/HYBRID_2_0.md#alpha04-connect--forget-uji).
