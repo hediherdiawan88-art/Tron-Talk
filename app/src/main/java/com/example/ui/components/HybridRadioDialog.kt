@@ -112,6 +112,9 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
                         lanPermissions.launch(arrayOf("android.permission.ACCESS_LOCAL_NETWORK"))
                     } else vm.startLanHost(localName, localCode)
                 }, modifier = Modifier.fillMaxWidth()) { Text("Mulai Host pada Wi-Fi sekarang") }
+                Text("HOTSPOT MANUAL", style = MaterialTheme.typography.titleMedium)
+                Text("Hentikan Host aplikasi terlebih dahulu, lalu nyalakan hotspot dari Pengaturan HP. Anggota harus bergabung ke SSID hotspot tersebut.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { vm.startManualHotspotHost(localName, localCode) }, modifier = Modifier.fillMaxWidth()) { Text("Mulai Host hotspot manual") }
                 HorizontalDivider()
                 Text("NEARBY · PENEMUAN PERANGKAT UJI", style = MaterialTheme.typography.titleMedium)
                 Text("BLE: " + (if(caps.bleSupported) "tersedia" else "tidak didukung") +

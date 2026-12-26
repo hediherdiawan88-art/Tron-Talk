@@ -2,6 +2,8 @@ package com.example.core.network
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -25,51 +27,65 @@ class HotspotManager(private val context: Context) {
     private val wifiManager =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var generation = 0
+
+    private fun networkInterfaces(includeWifi: Boolean): Set<String> = runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        cm.allNetworks.mapNotNull { network ->
+            val cap = cm.getNetworkCapabilities(network)
+            val wifi = cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            if (includeWifi || !wifi) cm.getLinkProperties(network)?.interfaceName else null
+        }.toSet()
+    }.getOrDefault(emptySet())
+
+    fun manualHotspot(): HotspotResult {
+        val address = LocalAddressSelector.hotspot(Protocol.interfaceAddresses(), emptySet(), networkInterfaces(true), true)
+        return HotspotResult(success = address != null, hostIp = address?.ip.orEmpty(),
+            fallbackNote = if (address == null) "Alamat hotspot belum terdeteksi. Nyalakan hotspot manual, atau gunakan Host pada Wi-Fi sekarang." else "Hotspot manual aktif; anggota masuk ke SSID hotspot HP ini.")
+    }
 
     @SuppressLint("MissingPermission")
     fun startHotspot(
         onStarted: (HotspotResult) -> Unit,
     ) {
+        stopHotspot()
+        val epoch = generation
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            onStarted(
-                HotspotResult(
-                    success = true,
-                    isLocalOnlyHotspot = false,
-                    hostIp = Protocol.getPrimaryLocalIp(),
-                    fallbackNote = "Android < 8.0: aktifkan Hotspot Seluler secara manual di Pengaturan HP.",
-                ),
-            )
+            onStarted(manualHotspot())
             return
         }
-
-        stopHotspot()
-
+        val before = Protocol.interfaceAddresses().toSet()
+        val upstream = networkInterfaces(true)
+        var delivered = false
         val callback = object : WifiManager.LocalOnlyHotspotCallback() {
             override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
+                if (epoch != generation) { res.close(); return }
                 reservation = res
                 val (ssid, pass) = extractCredentials(res)
-                // Give AP interface a brief moment to acquire IPv4 address
-                Handler(Looper.getMainLooper()).postDelayed({
-                    val ip = Protocol.getPrimaryLocalIp()
-                    onStarted(
-                        HotspotResult(
-                            success = true,
-                            isLocalOnlyHotspot = true,
-                            ssid = ssid,
-                            passphrase = pass,
-                            hostIp = ip,
-                            fallbackNote = if (ip.isBlank()) {
-                                "Hotspot aktif. Menunggu alamat IP antarmuka lokal..."
-                            } else {
-                                null
-                            },
-                        ),
-                    )
-                }, 450L)
+                fun poll(attempt: Int) {
+                    if (epoch != generation || reservation !== res) return
+                    val address = LocalAddressSelector.hotspot(
+                        Protocol.interfaceAddresses(), before, upstream.intersect(networkInterfaces(true)) + networkInterfaces(false), false)
+                    if (address != null) {
+                        delivered = true
+                        onStarted(HotspotResult(true, true, ssid, pass, address.ip))
+                    } else if (attempt < 20) {
+                        handler.postDelayed({ poll(attempt + 1) }, 400L)
+                    } else {
+                        stopHotspot()
+                        onStarted(HotspotResult(false, fallbackNote =
+                            "IP hotspot belum ditemukan. Nyalakan hotspot manual atau gunakan Host pada Wi-Fi sekarang."))
+                    }
+                }
+                handler.postDelayed({ poll(0) }, 400L)
             }
 
             override fun onStopped() {
-                reservation = null
+                if (epoch == generation) {
+                    reservation = null
+                    if (!delivered) onStarted(HotspotResult(false, fallbackNote = "Hotspot dihentikan Android sebelum IP siap."))
+                }
             }
 
             override fun onFailed(reason: Int) {
@@ -80,38 +96,16 @@ class HotspotManager(private val context: Context) {
                     ERROR_TETHERING_DISALLOWED -> "Hotspot dibatasi sistem"
                     else -> "Error #$reason"
                 }
-                val detectedIp = Protocol.getPrimaryLocalIp()
-                onStarted(
-                    HotspotResult(
-                        success = true,
-                        isLocalOnlyHotspot = false,
-                        hostIp = detectedIp,
-                        fallbackNote = "$reasonText. Mode cadangan aktif: nyalakan Hotspot manual di HP ini atau hubungkan semua HP ke router Wi-Fi lokal tanpa internet.",
-                    ),
-                )
+                if (epoch != generation) return
+                val manual = manualHotspot()
+                onStarted(manual.copy(fallbackNote = "$reasonText. " + manual.fallbackNote.orEmpty()))
             }
         }
 
         try {
             wifiManager.startLocalOnlyHotspot(callback, Handler(Looper.getMainLooper()))
-        } catch (se: SecurityException) {
-            onStarted(
-                HotspotResult(
-                    success = true,
-                    isLocalOnlyHotspot = false,
-                    hostIp = Protocol.getPrimaryLocalIp(),
-                    fallbackNote = "Izin Wi-Fi/Lokasi belum diberikan. Mode cadangan aktif — nyalakan Hotspot manual.",
-                ),
-            )
         } catch (e: Exception) {
-            onStarted(
-                HotspotResult(
-                    success = true,
-                    isLocalOnlyHotspot = false,
-                    hostIp = Protocol.getPrimaryLocalIp(),
-                    fallbackNote = "LocalOnlyHotspot tidak didukung perangkat (${e.javaClass.simpleName}). Gunakan Hotspot manual.",
-                ),
-            )
+            if (epoch == generation) onStarted(manualHotspot())
         }
     }
 
@@ -131,6 +125,8 @@ class HotspotManager(private val context: Context) {
     }
 
     fun stopHotspot() {
+        generation++
+        handler.removeCallbacksAndMessages(null)
         runCatching { reservation?.close() }
         reservation = null
     }

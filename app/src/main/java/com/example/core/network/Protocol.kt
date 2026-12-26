@@ -74,42 +74,29 @@ object Protocol {
      * Dynamically discovers candidate local IPv4 addresses without hardcoding any hotspot IP.
      * Prioritizes AP / Wi-Fi / P2P interfaces.
      */
-    fun getLocalIpv4Candidates(): List<String> {
-        val preferred = mutableListOf<String>()
-        val others = mutableListOf<String>()
+    fun interfaceAddresses(): List<LocalAddressSelector.Address> {
+        val result = mutableListOf<LocalAddressSelector.Address>()
         runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
-                val name = iface.name.lowercase()
-                val isHotspotOrWifi = name.contains("wlan") || name.contains("ap") ||
-                    name.contains("swlan") || name.contains("p2p") || name.contains("softap") ||
-                    name.contains("eth") || name.contains("rndis")
-                val addrs = iface.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                        val ip = addr.hostAddress ?: continue
-                        if (isHotspotOrWifi) {
-                            preferred.add(ip)
-                        } else {
-                            others.add(ip)
-                        }
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val addr = addresses.nextElement()
+                    if (addr is Inet4Address && addr.isSiteLocalAddress) {
+                        addr.hostAddress?.let { result.add(LocalAddressSelector.Address(iface.name, it)) }
                     }
                 }
             }
         }
-        return (preferred + others).distinct()
+        return result
     }
 
-    fun getPrimaryLocalIp(): String {
-        val candidates = getLocalIpv4Candidates()
-        // Prefer typical hotspot subnet if multiple exist, without assuming a single hardcoded IP
-        return candidates.firstOrNull { it.endsWith(".1") }
-            ?: candidates.firstOrNull()
-            ?: ""
-    }
+    fun getLocalIpv4Candidates(): List<String> =
+        LocalAddressSelector.local(interfaceAddresses()).map { it.ip }.distinct()
+
+    fun getPrimaryLocalIp(): String = getLocalIpv4Candidates().firstOrNull().orEmpty()
 
     fun buildQrPayload(info: HotspotInfo): String {
         val builder = Uri.Builder()

@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.trontalk.rtxqvk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "2.0.0-alpha01"
+    versionCode = 3
+    versionName = "2.0.0-alpha02-ip"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -46,7 +46,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      applicationIdSuffix = ".hybrid"
+      applicationIdSuffix = ".hybridfix"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       if (file("${rootDir}/debug.keystore").exists()) signingConfig = signingConfigs.getByName("debugConfig")

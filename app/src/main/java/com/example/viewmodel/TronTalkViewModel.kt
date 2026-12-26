@@ -467,15 +467,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshLocalIps() {
         val candidates = Protocol.getLocalIpv4Candidates()
-        _uiState.update { state ->
-            val currentInfo = state.hotspotInfo
-            val refreshedInfo = if (currentInfo.active && currentInfo.hostIp.isBlank() && candidates.isNotEmpty()) {
-                currentInfo.copy(hostIp = candidates.firstOrNull { it.endsWith(".1") } ?: candidates.first())
-            } else {
-                currentInfo
-            }
-            state.copy(localIpCandidates = candidates, hotspotInfo = refreshedInfo)
-        }
+        _uiState.update { state -> state.copy(localIpCandidates = candidates) }
     }
 
     fun setChannel(channel: Int) {
@@ -565,6 +557,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     fun startHostMode(roomNameInput: String, customRoomCode: String) = startHostInternal(roomNameInput, customRoomCode, true)
 
+    fun startManualHotspotHost(roomName: String, code: String) {
+        val result = hotspotManager.manualHotspot()
+        if (!result.success) { reportHybridStatus(result.fallbackNote.orEmpty()); return }
+        startHostInternal(roomName, code, false, result.hostIp)
+    }
+
     fun startLanHost(roomName: String, code: String, explicitIp: String? = null) {
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
         val wifiIps = cm.allNetworks.flatMap { n ->
@@ -598,9 +596,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
         fun startServer(result: HotspotManager.HotspotResult) {
             if (epoch != transportEpoch) return
-            val ip = result.hostIp.ifBlank { Protocol.getPrimaryLocalIp() }
-            if (ip.isBlank()) {
-                _uiState.update { it.copy(connectionState = ConnectionState.ERROR, connectionMessage = "IP jaringan lokal belum tersedia. Aktifkan hotspot manual atau LAN.") }
+            val ip = result.hostIp
+            if (!result.success || ip.isBlank()) {
+                _uiState.update { it.copy(connectionState = ConnectionState.ERROR, connectionMessage = result.fallbackNote ?: "IP hotspot belum tersedia. Aktifkan hotspot manual atau LAN.", snackbarEvent = result.fallbackNote) }
                 return
             }
             val info = HotspotInfo(

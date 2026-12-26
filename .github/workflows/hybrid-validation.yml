@@ -60,13 +60,13 @@ jobs:
           APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
           test -n "$APK"
           "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > /tmp/tron-badging.txt
-          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybrid'" /tmp/tron-badging.txt
-          grep -F "application-label:'TRON TALK 2.0 UJI'" /tmp/tron-badging.txt
+          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridfix'" /tmp/tron-badging.txt
+          grep -F "application-label:'TRON TALK 2.0 UJI IP'" /tmp/tron-badging.txt
           "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
       - uses: actions/upload-artifact@v6
         if: success()
         with:
-          name: Tron-Talk-2.0-alpha01-debug
+          name: Tron-Talk-2.0-alpha02-IP-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7

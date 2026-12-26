@@ -52,3 +52,11 @@ Branch masih menggunakan SDK 37, Gradle 9.3.1 dan AGP 9.1.1. Plugin cloud yang t
 
 ### Perbaikan CI alpha
 Run pertama 51932761357 berhenti sebelum kompilasi Android karena `sdkmanager` belum tersedia. Workflow now bootstraps command-line tools, verifies SDK 37.0, enables the already declared OkHttp dependency for the relay adapter, and verifies the packaged APK identity and certificate. Debug alpha memakai application ID `com.aistudio.trontalk.rtxqvk.hybrid` dan label `TRON TALK 2.0 UJI` agar tidak menimpa aplikasi 1.0. Debug signing bersifat uji dan dapat berbeda pada runner yang baru; tidak ada release keystore yang disimpan.
+
+
+### Alpha02 IP: pemilihan antarmuka hotspot
+
+- Host tidak lagi memilih alamat hanya karena privat (termasuk 10.x.x.x) atau berakhir .1. Antarmuka seluler/VPN dan Wi-Fi upstream dikecualikan; tunggu sampai antarmuka AP nyata tersedia. Jika ambigu atau tidak terbaca, Host menampilkan pesan, bukan IP palsu. Alamat 10.x dapat tetap benar jika memang milik AP.
+- Untuk hotspot bawaan HP: hentikan Host, hidupkan hotspot dari pengaturan Android, lalu Hybrid → Mulai Host hotspot manual. Untuk kedua HP pada router yang sama: Hybrid → Mulai Host pada Wi-Fi sekarang.
+- Uji dengan data seluler aktif lalu mati, dua HP, dan bandingkan IP Host dengan gateway Wi-Fi pada HP anggota. Uji dua arah PTT. OEM tertentu mungkin menyembunyikan antarmuka AP; deteksi nyata masih perlu uji perangkat.
+- APK alpha02-IP memakai ID debug terpisah `.hybridfix` agar tidak menghapus APK alpha01 atau versi awal.
