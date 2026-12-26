@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HotspotAddressTest {
-    private val cell = Address("rmnet_data0", "10.140.19.238")
+    private val cell = Address("rmnet_data0", "10.23.45.91")
     private val sta = Address("wlan0", "192.168.1.74")
 
     @Test fun cellularNotSelectedEvenIfOnlyPrivateIp() {

@@ -1,6 +1,6 @@
-# Tron Talk 2.0 — Hybrid Radio (alpha01)
+# Tron Talk 2.0 — Hybrid Radio (riwayat alpha01–alpha06)
 
-Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka jalur internet bila pengguna memilihnya. Ini **branch uji**, bukan pengganti rilis stabil dan belum merupakan hasil uji komunikasi fisik.
+Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka jalur internet bila pengguna memilihnya. Dokumen ini mencatat evolusi alpha01–alpha06. Untuk identitas release candidate, build dan ringkasan mutakhir lihat [README](../README.md). Pengujian langsung 2–3 HP masih diperlukan.
 
 | Fitur | Status implementasi |
 | --- | --- |
@@ -15,7 +15,7 @@ Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka
 | Adaptive jitter buffer | Reordering, dedup, batas antrean/delay, concealment loss, reset saat stream berubah. |
 | Foreground service | Opt-in dari UI dengan izin mic/notifikasi; notifikasi aktif dan tombol putus/hentikan. Tujuannya RX saat layar terkunci; tidak auto-start reboot. Mik tetap nonaktif saat tidak PTT, TX dihentikan saat fokus hilang. Uji Android fisik diperlukan. |
 | Tombol PTT fisik | Volume+ dan event headset kompatibel hanya saat Radio terbuka/fokus; tidak membajak tombol volume sistem pada layar terkunci. PTT timeout dan pembatalan release mencegah grant lama. |
-| Peta/lokasi opsional | Pratinjau lokasi perkiraan satu kali; berbagi hanya atas tombol pengguna sebagai pesan channel. Buka pratinjau di aplikasi peta bila dipilih. Belum peta anggota live, tidak ada pelacakan otomatis. |
+| Peta/lokasi opsional (alpha06) | Peta anggota/radar relatif offline; berbagi titik lokasi perkiraan dengan persetujuan eksplisit, payload terautentikasi, scope channel, marker kedaluwarsa 90 detik. Buka aplikasi peta eksternal bila dipilih. Tidak ada riwayat atau pelacakan otomatis di background. |
 | Private room, 16 channel, CALL & chat | Ruangan online berundang, kontrol floor per-channel; tidak ada kanal anonim publik atau panggilan pribadi point-to-point pada alpha ini. |
 
 ## Cara uji
@@ -27,7 +27,7 @@ Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka
 5. Online: ikuti [server/README.md](../server/README.md) untuk server pribadi dengan WSS. Masukkan endpoint `wss://.../radio`, ID ruangan, token random, codec yang dipin pada server. Jangan ekspos port LAN 45677–45679 ke internet. Bila memakai Cloudflare Tunnel gunakan endpoint HTTPS/WSS yang diteruskan ke server private; tidak boleh menganggap domain sudah dikonfigurasi. Uji dengan dua HP pada jaringan berbeda.
 6. AUTO: konfigurasi ruang online lalu gabung Host lokal. Putus Host tanpa menutup ruangan sengaja, periksa fallback hanya jika ada internet valid. Coba Host lokal kembali ketika PTT idle.
 7. Layanan foreground: nyalakan dari aplikasi terbuka, beri izin notifikasi/mik; matikan layar dan uji RX, lalu gunakan notifikasi untuk menghentikan. Jangan berharap tombol volume latar bekerja pada semua HP.
-8. Lokasi: tekan pratinjau, pastikan perkiraan belum dikirim, lalu bagikan ke ruangan yang memang dimaksud atau hapus. Data tidak disimpan sebagai riwayat lokasi.
+8. Lokasi: buka Anggota → Peta Anggota, aktifkan berbagi lokasi jika setuju dan izinkan lokasi perkiraan. Pastikan hanya anggota channel yang sama melihat marker, lalu hentikan berbagi/ganti channel. Data tidak disimpan sebagai riwayat lokasi. Lihat [MEMBER_MAPS](MEMBER_MAPS.md).
 9. Lakukan pengukuran packet-loss, delay, battery usage, dan uji headset. Jangan gunakan untuk keadaan darurat sebelum validasi menyeluruh.
 
 ## Keamanan dan privasi
@@ -42,13 +42,13 @@ Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka
 
 Branch masih menggunakan SDK 37, Gradle 9.3.1 dan AGP 9.1.1. Plugin cloud yang tidak digunakan (Google services, Secrets, KSP, pengunduh JDK otomatis) dilepas; proyek memakai JDK lokal. Debug keystore standar digunakan bila keystore AI Studio lokal tidak ada. Jangan commit signing key. Pemeriksaan unit dan loopback tidak menggantikan build APK dan uji perangkat.
 
-## Pemeriksaan 26 Desember 2026
+## Pemeriksaan awal alpha01 (26 Desember 2026 — historis)
 
 - Uji relay Node lokal: **3/3 lulus** (auth, floor/channel/room, replay dan codec).
 - Kompilasi inti Kotlin/Java terhadap Android SDK 37 dengan stub khusus untuk bagian AndroidX lifecycle/preferences: **lulus**, mencakup transport/crypto/audio, ViewModel dan layanan. Ini bukan build UI/APK lengkap.
 - Uji JVM codec/protocol, jitter, mesh control dan kebijakan fallback: **14/14 lulus**.
-- Build penuh lokal terhambat konfigurasi direktori Android SDK/AGP pada lingkungan build; belum ada APK yang diklaim berhasil.
-- Workflow CI branch ini mencoba pengujian SDK dan build debug tanpa deploy/server produksi atau signing key release. Cek status di Actions.
+- Build penuh lokal awal sempat terhambat konfigurasi direktori Android SDK/AGP. Build CI diperbaiki pada alpha berikutnya; Alpha06 sudah lulus build APK debug seperti dijelaskan pada README.
+- Workflow CI menjalankan pengujian SDK dan build debug tanpa deploy/server produksi atau signing key release. Cek status di Actions.
 
 ### Perbaikan CI alpha
 Run pertama 51932761357 berhenti sebelum kompilasi Android karena `sdkmanager` belum tersedia. Workflow now bootstraps command-line tools, verifies SDK 37.0, enables the already declared OkHttp dependency for the relay adapter, and verifies the packaged APK identity and certificate. Debug alpha memakai application ID `com.aistudio.trontalk.rtxqvk.hybrid` dan label `TRON TALK 2.0 UJI` agar tidak menimpa aplikasi 1.0. Debug signing bersifat uji dan dapat berbeda pada runner yang baru; tidak ada release keystore yang disimpan.
@@ -90,7 +90,7 @@ Kontrol TCP HMAC JOIN/CALL/PTT asli diteruskan, audio AES-GCM diteruskan apa ada
 
 - Tombol utama **Mulai Host Wi-Fi / LAN** kini memprioritaskan alamat yang benar-benar terkait transport Wi-Fi/Ethernet menurut ConnectivityManager, meskipun jaringan seluler adalah jaringan aktif untuk internet. Tidak membuat AP baru ketika LAN tersedia. Jika tidak ada LAN, gunakan hotspot manual yang terdeteksi atau buat AP lokal. Tombol **Buat hotspot baru (opsional)** tersedia untuk pilihan eksplisit.
 - IP seluler/VPN tidak boleh dipilih untuk server hotspot walaupun alamatnya privat atau nama antarmuka terlihat seperti Wi-Fi. AP nyata masih boleh memakai 10.x bila memang itu subnet AP. IP LAN dan IP AP ditampilkan dengan label berbeda; jangan gunakan IP LAN rumah sebagai gateway hotspot yang berbeda.
-- Uji reproduksi: Host tersambung ke Wi-Fi rumah 192.168.1.5 dan SIM aktif 10.140.19.238, tombol utama seharusnya memakai 192.168.1.5; anggota bergabung Wi-Fi rumah yang sama. Uji terpisah dengan hotspot baru, cek gateway anggota; tidak menjanjikan bahwa semua vendor mengekspos IP AP ke aplikasi. Alpha05 tetap membawa fitur Connect & Forget dan relay; ID debug `.hybridlan` terpisah.
+- Uji dengan alamat sintetis: Host tersambung ke Wi-Fi rumah 192.168.50.20 dan SIM aktif 10.23.45.91, tombol utama seharusnya memakai 192.168.50.20; anggota bergabung Wi-Fi rumah yang sama. Uji terpisah dengan hotspot baru, cek gateway anggota; tidak menjanjikan bahwa semua vendor mengekspos IP AP ke aplikasi. Alpha05 tetap membawa fitur Connect & Forget dan relay; ID debug `.hybridlan` terpisah.
 
 
 ### Alpha06 Smart Pairing (uji)
@@ -99,3 +99,7 @@ Kontrol TCP HMAC JOIN/CALL/PTT asli diteruskan, audio AES-GCM diteruskan apa ada
 - Smart QR/Nearby membawa alamat, port, dan kode undangan. Undangan hotspot memuat SSID/PSK sementara; aplikasi meminta koneksi AP spesifik via WifiNetworkSpecifier Android 10+, dengan dialog persetujuan OS, lalu socket hanya menggunakan Network yang diminta. Undangan WPA2; bila firmware memakai mode keamanan lain/API lama, gunakan pengaturan Wi-Fi dan koneksi manual. STOP melepaskan NetworkCallback. QR/Nearby hanya memicu Connect & Forget setelah proof Host terverifikasi; tidak menyimpan password/token di disk. Tidak berpindah jaringan diam-diam.
 - Nearby opsional (Google Play Services): Host / relay aktif membuka Bagikan undangan Nearby dan mulai advertising; anggota membuka Nearby Connect, memilih nama, kedua HP membandingkan token dan setujui, baru undangan lewat payload byte terenkripsi Nearby. Audio tetap memakai TCP/UDP radio yang sudah ada. Ini bukan direct audio Nearby. SSID, kode dan PSK tidak disiarkan di beacon. SDK Google dapat mengambil diagnostik sesuai pengaturan perangkat. QR/LAN tetap tersedia jika GMS atau izin tidak tersedia.
 - Uji perangkat nyata: Host LAN → KONEK/Radar; Host AP → QR/Nearby dan dialog OS; verifikasi ID Host, PTT, hentikan/STOP; uji membatalkan izin, APK lama, Android perangkat tidak cocok dan SSID berubah. Debug ID .hybridsmart terpisah.
+
+### Release candidate 2.0.0-rc1
+
+ID aplikasi release kini `id.my.hediherdiawan.trontalk` dan debug `id.my.hediherdiawan.trontalk.debug`. RC tetap untuk uji; signing produksi memerlukan kunci pengembang dan bukti uji lintas perangkat. ID layanan Nearby stabil RC berbeda dari alpha lama; gunakan versi sama saat Nearby pairing. LAN/QR tetap memakai protokol yang ada. Lihat [README dan status Actions](../README.md).
