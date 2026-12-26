@@ -41,11 +41,12 @@ class WalkieHostServer(
     private val audioPort: Int = HotspotInfo.DEFAULT_AUDIO_PORT,
     private val discoveryPort: Int = HotspotInfo.DEFAULT_DISCOVERY_PORT,
     private val callbacks: Callbacks,
+    private val bindIp: String? = null,
 ) {
     interface Callbacks {
         fun onRosterChanged(members: List<PeerMember>)
         fun onFloorChanged(channel: Int, speakerId: String?, speakerCallSign: String?)
-        fun onAudioReceived(channel: Int, senderCallSign: String, encodedAudio: ByteArray)
+        fun onAudioReceived(channel: Int, senderCallSign: String, encodedAudio: ByteArray, seq: Int, senderHash: Int)
         fun onCallAlertReceived(channel: Int, fromCallSign: String)
         fun onChatReceived(message: LocalChatMessage)
         fun onServerError(message: String)
@@ -196,7 +197,7 @@ class WalkieHostServer(
 
     private suspend fun runTcpControlServer() {
         try {
-            val server = ServerSocket(controlPort).apply { reuseAddress = true }
+            val server = ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(if (bindIp != null) InetAddress.getByName(bindIp) else null, controlPort)) }
             serverSocket = server
             while (running) {
                 val clientSocket = server.accept()
@@ -419,7 +420,7 @@ class WalkieHostServer(
 
     private fun runUdpAudioRelay() {
         try {
-            val socket = DatagramSocket(audioPort).apply {
+            val socket = DatagramSocket(null).apply { reuseAddress = true; bind(java.net.InetSocketAddress(if (bindIp != null) InetAddress.getByName(bindIp) else null, audioPort));
                 reuseAddress = true
                 soTimeout = 1000
             }
@@ -444,7 +445,7 @@ class WalkieHostServer(
                     if (decoded.channel == hostChannel) {
                         val plain = RoomCrypto.decrypt(decoded.encryptedPayload, roomKey)
                         if (plain != null) {
-                            callbacks.onAudioReceived(decoded.channel, sender.callSign, plain)
+                            callbacks.onAudioReceived(decoded.channel, sender.callSign, plain, decoded.seq, decoded.senderHash)
                         }
                     }
                     // Relay already-encrypted frame directly to other channel members

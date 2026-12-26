@@ -302,6 +302,7 @@ fun RetroLcdDisplay(
 
     val roleLabel = when (connectionRole) {
         ConnectionRole.HOST -> "HOST"
+        ConnectionRole.ONLINE -> "ONLINE"
         ConnectionRole.CLIENT -> "CLIENT"
         ConnectionRole.SIMULATION -> "SIMULASI"
         ConnectionRole.NONE -> "OFFLINE"

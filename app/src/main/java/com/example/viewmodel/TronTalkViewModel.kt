@@ -1,6 +1,25 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Network
+import android.os.CancellationSignal
+import androidx.core.content.ContextCompat
+import com.example.core.hybrid.HybridMode
+import com.example.core.hybrid.HybridPolicy
+import com.example.core.hybrid.LocalRoom
+import com.example.core.hybrid.OnlineRoom
+import com.example.core.hybrid.RadioForegroundService
+import com.example.core.hybrid.online.InternetRelayClient
+import com.example.core.hybrid.nearby.WifiDirectLink
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Context
 import android.os.Build
 import android.os.VibrationEffect
@@ -8,6 +27,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.audio.AudioCodecMode
 import com.example.core.audio.AudioCodecCapability
 import com.example.core.audio.PttAudioEngine
 import com.example.core.audio.RadioToneSynthesizer
@@ -65,6 +85,332 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     private var hostServer: WalkieHostServer? = null
     private var walkieClient: WalkieClient? = null
+    private var onlineClient: InternetRelayClient? = null
+    @Volatile private var configuredOnline: OnlineRoom? = null
+    @Volatile private var lastLocal: LocalRoom? = null
+    @Volatile private var transportEpoch = 0
+    private var fallbackJob: Job? = null
+    private var preferLocalJob: Job? = null
+    private var lastTransportSwitch = 0L
+    private var locationSignal: CancellationSignal? = null
+    private var locationEpoch = 0
+    private var pendingPttTimeout: Job? = null
+    private var txLimitJob: Job? = null
+
+    private var directHostRequested = false
+    private var directRoomName = "DIRECT-01"
+    private var directRoomCode = ""
+    private var directInUse = false
+    private val wifiDirectLink by lazy {
+        WifiDirectLink(appContext, object : WifiDirectLink.Listener {
+            override fun onConnection(connection: WifiDirectLink.Connection) {
+                if (directHostRequested && connection.groupOwner) {
+                    startLanHost(directRoomName, directRoomCode, connection.groupOwnerIp)
+                    directInUse = true
+                } else if (!directHostRequested && !connection.groupOwner) {
+                    connectToHost(connection.groupOwnerIp, HotspotInfo.DEFAULT_CONTROL_PORT, directRoomCode)
+                    directInUse = true
+                } else reportHybridStatus("Peran grup Wi-Fi Direct berbeda dari pilihan; gunakan LAN manual.")
+            }
+            override fun onStatus(status: String) { reportHybridStatus(status) }
+            override fun onDisconnected() {
+                if (directInUse && _uiState.value.connectionRole in listOf(ConnectionRole.HOST, ConnectionRole.CLIENT)) {
+                    directInUse = false
+                    stopAllConnections()
+                    reportHybridStatus("Grup Wi-Fi Direct terputus")
+                    maybeFallback(false)
+                }
+            }
+        })
+    }
+    fun hostWifiDirect(name: String, code: String) {
+        directHostRequested = true; directRoomName = name; directRoomCode = code
+        stopAllConnections()
+        wifiDirectLink.host()
+    }
+    fun joinWifiDirect(address: String, code: String) {
+        if (code.isBlank()) { reportHybridStatus("Masukkan kode ruangan Host terlebih dahulu"); return }
+        directHostRequested = false; directRoomCode = code
+        stopAllConnections()
+        wifiDirectLink.join(address)
+    }
+    fun disconnectWifiDirect() {
+        directInUse = false
+        wifiDirectLink.disconnect()
+        stopAllConnections()
+    }
+
+    private fun hybridUpdate(change: (com.example.core.hybrid.HybridStatus) -> com.example.core.hybrid.HybridStatus) {
+        _uiState.update { it.copy(hybrid = change(it.hybrid)) }
+    }
+
+    fun reportHybridStatus(message: String) = hybridUpdate { it.copy(status = message) }
+    fun setVolumePtt(enabled: Boolean) {
+        if (!enabled) releasePtt()
+        hybridUpdate { it.copy(volumePtt = enabled) }
+    }
+    fun setBackgroundActive(enabled: Boolean) = hybridUpdate { it.copy(backgroundActive = enabled) }
+    fun setBackgroundEnabled(enabled: Boolean) {
+        if (!enabled) {
+            appContext.stopService(Intent(appContext, RadioForegroundService::class.java))
+            setBackgroundActive(false)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            reportHybridStatus("Izin mikrofon diperlukan. Aktifkan dari layar aplikasi.")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            reportHybridStatus("Izinkan notifikasi radio aktif terlebih dahulu.")
+            return
+        }
+        runCatching {
+            ContextCompat.startForegroundService(appContext,
+                Intent(appContext, RadioForegroundService::class.java).setAction(RadioForegroundService.ACTION_START))
+        }.onFailure { reportHybridStatus("Layanan ditolak Android; aktifkan saat aplikasi terbuka.") }
+    }
+    private fun internetValidated(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        return cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
+    }
+    fun configureHybrid(mode: HybridMode, endpoint: String, room: String, invite: String, codec: String = "adpcm") {
+        if (mode != HybridMode.LOCAL_ONLY) {
+            val uri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
+            if (uri?.scheme != "wss" || uri.host.isNullOrBlank() || uri.userInfo != null ||
+                uri.fragment != null || uri.query != null || uri.path != "/radio" || codec !in listOf("adpcm", "opus") || !room.matches(Regex("[A-Za-z0-9_-]{1,64}")) ||
+                !invite.matches(Regex("[A-Za-z0-9_-]{43,128}"))) {
+                reportHybridStatus("Endpoint WSS, ID ruangan dan token undangan kuat diperlukan.")
+                return
+            }
+            if (codec == "opus" && !AudioCodecCapability.hasPlatformOpusCodec()) {
+                reportHybridStatus("Perangkat tidak mendukung Opus native. Pilih ruangan ADPCM."); return
+            }
+            configuredOnline = OnlineRoom(endpoint.trim(), room, invite, codec)
+        } else {
+            configuredOnline = null
+            fallbackJob?.cancel()
+            if (_uiState.value.connectionRole == ConnectionRole.ONLINE) stopAllConnections()
+        }
+        hybridUpdate { it.copy(mode = mode, onlineConfigured = configuredOnline != null, status =
+            when(mode) { HybridMode.LOCAL_ONLY -> "Lokal saja"; HybridMode.AUTO -> "Auto: utamakan lokal, fallback bila Host hilang"; HybridMode.ONLINE_ONLY -> "Online siap dihubungkan" }) }
+        if (mode == HybridMode.ONLINE_ONLY) configuredOnline?.let { connectOnline(it) }
+        else if (mode == HybridMode.AUTO && _uiState.value.connectionRole == ConnectionRole.NONE) {
+            val local = lastLocal
+            if (local != null) connectToHost(local.ip, local.port, local.code)
+            else reportHybridStatus("Auto siap. Hubungkan LAN dahulu, atau tekan Hubungkan Online.")
+        }
+    }
+    private fun localPrefixMatches(a: ByteArray, b: ByteArray, bits: Int): Boolean {
+        if (a.size != b.size || bits !in 0..a.size*8) return false
+        for (i in a.indices) {
+            val n = (bits - i*8).coerceIn(0, 8)
+            if (n == 0) return true
+            val mask = (0xff shl (8-n)) and 0xff
+            if ((a[i].toInt() and mask) != (b[i].toInt() and mask)) return false
+        }
+        return true
+    }
+    private fun localNetworkFor(ip: String): Network? {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val address = runCatching { java.net.InetAddress.getByName(ip) }.getOrNull() ?: return null
+        val candidates = cm.allNetworks.filter { n ->
+            val cap = cm.getNetworkCapabilities(n)
+            cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || cap?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        }
+        return candidates.firstOrNull { n ->
+            cm.getLinkProperties(n)?.linkAddresses?.any { la ->
+                localPrefixMatches(la.address.address, address.address, la.prefixLength)
+            } == true
+        }
+    }
+    private fun startPreferLocalMonitor(epoch: Int) {
+        preferLocalJob?.cancel()
+        preferLocalJob = viewModelScope.launch {
+            while (isActive && epoch == transportEpoch && _uiState.value.hybrid.mode == HybridMode.AUTO) {
+                delay(15000L)
+                val local = lastLocal ?: continue
+                val st = _uiState.value
+                if (st.connectionRole != ConnectionRole.ONLINE || st.connectionState != ConnectionState.CONNECTED ||
+                    st.radioState != RadioTxState.STANDBY || pttHeld ||
+                    android.os.SystemClock.elapsedRealtime() - lastTransportSwitch < 30000L) continue
+                val network = localNetworkFor(local.ip) ?: continue
+                val reachable = withContext(Dispatchers.IO) {
+                    runCatching {
+                        network.socketFactory.createSocket().use { socket ->
+                            socket.connect(java.net.InetSocketAddress(local.ip, local.port), 700)
+                            socket.soTimeout = 1000
+                            val input = java.io.DataInputStream(socket.getInputStream())
+                            Protocol.readJsonFrame(input)?.optString("type") == "CHALLENGE"
+                        }
+                    }.getOrDefault(false)
+                }
+                if (reachable && epoch == transportEpoch && !pttHeld && _uiState.value.radioState == RadioTxState.STANDBY) {
+                    // Real local authentication still occurs on connect; no microphone is started.
+                    preferLocalJob = null
+                    reportHybridStatus("Host lokal tersedia kembali; memulai sambungan lokal.")
+                    connectToHost(local.ip, local.port, local.code)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun connectConfiguredOnline() {
+        configuredOnline?.let { connectOnline(it) }
+            ?: reportHybridStatus("Konfigurasikan WSS dan token ruangan dahulu.")
+    }
+    fun returnToLocal() {
+        val local = lastLocal
+        if (local == null) {
+            reportHybridStatus("Belum ada Host lokal. Gunakan menu Koneksi.")
+            selectTab(AppTab.CONNECT)
+        } else connectToHost(local.ip, local.port, local.code)
+    }
+
+    private fun maybeFallback(hostShutdown: Boolean) {
+        val state = _uiState.value
+        if (!HybridPolicy.shouldFallback(state.hybrid.mode, configuredOnline != null, internetValidated(), hostShutdown)) return
+        val target = configuredOnline ?: return
+        if (fallbackJob?.isActive == true) return
+        val epoch = transportEpoch
+        fallbackJob = viewModelScope.launch {
+            delay(1400L)
+            if (epoch != transportEpoch || _uiState.value.connectionState == ConnectionState.CONNECTED ||
+                _uiState.value.hybrid.mode != HybridMode.AUTO || !internetValidated()) return@launch
+            reportHybridStatus("Host lokal hilang. Beralih ke ruangan online yang sudah dipilih.")
+            fallbackJob = null
+            connectOnline(target)
+        }
+    }
+    private fun connectOnline(target: OnlineRoom) {
+        if (!internetValidated()) { reportHybridStatus("Internet belum tervalidasi. Mode lokal tetap tersedia."); return }
+        stopAllConnections()
+        val epoch = transportEpoch
+        _uiState.update { it.copy(connectionRole = ConnectionRole.ONLINE, connectionState = ConnectionState.CONNECTING,
+            connectionMessage = "Menghubungkan relay WSS...", signalBars = 0) }
+        val c = InternetRelayClient(peerId, object : WalkieClient.Callbacks {
+            override fun onConnected(hostIp: String, roomName: String) {
+                if (epoch != transportEpoch) return
+                val mode = if (target.codec == "opus") AudioCodecMode.OPUS_V2 else AudioCodecMode.ADPCM_V1
+                // Relay confirms room-wide codec before announcing JOIN_OK.
+                if (!audioEngine.selectCodec(mode, confirmedByAllPeers = true)) {
+                    viewModelScope.launch { stopAllConnections(); reportHybridStatus("Codec native tidak tersedia. Gabung ke ruang ADPCM.") }
+                    return
+                }
+                _uiState.update { it.copy(codecLabel = audioEngine.currentCodecLabel(), connectionRole = ConnectionRole.ONLINE, connectionState = ConnectionState.CONNECTED,
+                    connectionMessage = "ONLINE · $roomName", signalBars = 4, hostDisconnectAlert = null,
+                    hotspotInfo = it.hotspotInfo.copy(roomName = roomName)) }
+                lastTransportSwitch = android.os.SystemClock.elapsedRealtime()
+                reportHybridStatus("Online terhubung")
+                viewModelScope.launch { if(epoch == transportEpoch) startPreferLocalMonitor(epoch) }
+            }
+            override fun onConnecting(message: String) {
+                if (epoch != transportEpoch) return
+                _uiState.update { it.copy(connectionRole = ConnectionRole.ONLINE, connectionState = ConnectionState.CONNECTING, connectionMessage = message, signalBars = 0) }
+            }
+            override fun onDisconnected(reason: String, hostShutdown: Boolean) {
+                if (epoch != transportEpoch) return
+                pttHeld = false; stopTransmitImmediate(); audioEngine.resetPlayback()
+                _uiState.update { it.copy(connectionState = ConnectionState.HOST_LOST, connectionMessage = reason,
+                    signalBars = 0, radioState = RadioTxState.STANDBY, activeSpeakerCallSign = null) }
+                reportHybridStatus(reason)
+                val local = lastLocal
+                if (!hostShutdown && _uiState.value.hybrid.mode == HybridMode.AUTO && local != null && !internetValidated()) {
+                    viewModelScope.launch {
+                        if (epoch == transportEpoch) {
+                            reportHybridStatus("Internet hilang; mencoba kembali Host lokal.")
+                            connectToHost(local.ip, local.port, local.code)
+                        }
+                    }
+                }
+            }
+            override fun onLatencyUpdated(latencyMs: Int) {
+                if (epoch != transportEpoch) return
+                _uiState.update { it.copy(latencyMs = latencyMs, signalBars = when { latencyMs < 80 -> 4; latencyMs < 160 -> 3; latencyMs < 300 -> 2; else -> 1 }) }
+            }
+            override fun onRosterUpdated(members: List<PeerMember>) {
+                if (epoch == transportEpoch) _uiState.update { it.copy(members = members) }
+            }
+            override fun onPttGranted(channel: Int) {
+                if (epoch != transportEpoch) return
+                if (pttHeld && channel == _uiState.value.currentChannel) beginAudioTransmit(isHost = false)
+                else onlineClient?.releasePtt(channel)
+            }
+            override fun onPttBusy(channel: Int, speakerCallSign: String) {
+                if (epoch != transportEpoch) return
+                pttHeld = false; stopTransmitImmediate()
+                _uiState.update { it.copy(radioState = RadioTxState.CHANNEL_BUSY, activeSpeakerCallSign = speakerCallSign) }
+                toneSynth.playChannelBusy(_uiState.value.settings.volume)
+            }
+            override fun onFloorChanged(channel: Int, speakerId: String?, speakerCallSign: String?) {
+                if (epoch != transportEpoch || channel != _uiState.value.currentChannel) return
+                if (speakerId == null && pttHeld && _uiState.value.radioState == RadioTxState.TX) {
+                    pttHeld = false; stopTransmitImmediate()
+                }
+                if (speakerId == null || speakerId == peerId) audioEngine.resetPlayback()
+                _uiState.update { it.copy(radioState = when(speakerId) { null -> RadioTxState.STANDBY; peerId -> RadioTxState.TX; else -> RadioTxState.RX },
+                    activeSpeakerCallSign = speakerCallSign, activeSpeakerIsSim = false) }
+            }
+            override fun onAudioReceived(channel: Int, encodedAudio: ByteArray, seq: Int, senderHash: Int) {
+                if (epoch == transportEpoch && channel == _uiState.value.currentChannel && !pttHeld)
+                    audioEngine.playEncodedFrame(encodedAudio, seq, senderHash) { bars -> _uiState.update { it.copy(waveform = bars) } }
+            }
+            override fun onCallAlertReceived(channel: Int, fromCallSign: String) {
+                if (epoch == transportEpoch && channel == _uiState.value.currentChannel) triggerIncomingCallAlert(fromCallSign, false)
+            }
+            override fun onChatReceived(message: LocalChatMessage) { if (epoch == transportEpoch) appendMessage(message) }
+        })
+        onlineClient = c
+        c.connect(target.endpoint, target.room, target.invite, _uiState.value.settings.callSign,
+            _uiState.value.currentChannel, _uiState.value.settings.autoReconnect, target.codec)
+    }
+
+    // Location is opt-in, one shot, approximate only, never published until user presses Share.
+    fun previewLocation() {
+        clearLocation()
+        val epoch = ++locationEpoch
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            reportHybridStatus("Izin lokasi perkiraan diperlukan."); return
+        }
+        val manager = appContext.getSystemService(LocationManager::class.java)
+        fun storeLocation(loc: android.location.Location?) {
+            if (epoch != locationEpoch) return
+            val age = if (loc == null) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos
+            if (loc == null || age < 0 || age > 120_000_000_000L) {
+                reportHybridStatus("Lokasi segar tidak tersedia; tidak ada data yang dibagikan."); return
+            }
+            val text = String.format(Locale.US, "%.2f, %.2f", loc.latitude, loc.longitude)
+            hybridUpdate { it.copy(locationText = text, status = "Pratinjau lokasi perkiraan; belum dibagikan") }
+        }
+        val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+            .firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+        if (provider == null) { reportHybridStatus("Aktifkan layanan lokasi untuk pratinjau."); return }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val signal = CancellationSignal(); locationSignal = signal
+                manager.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(appContext)) { storeLocation(it) }
+                viewModelScope.launch { delay(15000); if (locationEpoch == epoch && _uiState.value.hybrid.locationText == null) {
+                    clearLocation(); reportHybridStatus("Waktu pencarian lokasi habis.")
+                } }
+            } else storeLocation(manager.getLastKnownLocation(provider))
+        } catch (_: Exception) { reportHybridStatus("Lokasi tidak dapat dibaca.") }
+    }
+    fun clearLocation() { locationEpoch++; locationSignal?.cancel(); locationSignal = null; hybridUpdate { it.copy(locationText = null) } }
+    fun sharePreviewLocation() {
+        val st = _uiState.value
+        val loc = st.hybrid.locationText ?: return
+        if (st.connectionRole !in listOf(ConnectionRole.HOST, ConnectionRole.CLIENT, ConnectionRole.ONLINE) ||
+            st.connectionState !in listOf(ConnectionState.CONNECTED, ConnectionState.HOST_ACTIVE)) {
+            reportHybridStatus("Hubungkan ruangan nyata sebelum berbagi lokasi."); return
+        }
+        sendLocalMessage("[LOKASI PERKIRAAN] $loc")
+        clearLocation()
+        reportHybridStatus("Lokasi dikirim sebagai pesan channel; bukan pelacakan terus-menerus.")
+    }
+
     private var simJob: Job? = null
     private var waveformDecayJob: Job? = null
     private var simBusyOverrideJob: Job? = null
@@ -136,6 +482,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         val clamped = ((channel - 1 + 16) % 16) + 1
         if (clamped == _uiState.value.currentChannel) return
         if (pttHeld) releasePtt()
+        audioEngine.resetPlayback()
 
         val s = _uiState.value.settings
         if (s.rogerBeepEnabled) toneSynth.playChannelClick(s.volume * 0.7f)
@@ -156,6 +503,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
         hostServer?.updateHostProfile(_uiState.value.settings.callSign, clamped)
         walkieClient?.updateProfile(_uiState.value.settings.callSign, clamped)
+        onlineClient?.updateProfile(_uiState.value.settings.callSign, clamped)
     }
 
     fun nextChannel() = setChannel(_uiState.value.currentChannel + 1)
@@ -175,6 +523,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { prefs.saveSettings(updated) }
         hostServer?.updateHostProfile(updated.callSign, _uiState.value.currentChannel)
         walkieClient?.updateProfile(updated.callSign, _uiState.value.currentChannel)
+        onlineClient?.updateProfile(updated.callSign, _uiState.value.currentChannel)
     }
 
     private fun applyAudioSettings(s: RadioSettings) {
@@ -214,8 +563,24 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     // HOST MODE (LocalOnlyHotspot + Manual Hotspot Fallback)
     // ---------------------------------------------------------
 
-    fun startHostMode(roomNameInput: String, customRoomCode: String) {
+    fun startHostMode(roomNameInput: String, customRoomCode: String) = startHostInternal(roomNameInput, customRoomCode, true)
+
+    fun startLanHost(roomName: String, code: String, explicitIp: String? = null) {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        val wifiIps = cm.allNetworks.flatMap { n ->
+            val cap = cm.getNetworkCapabilities(n)
+            if (cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || cap?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true)
+                cm.getLinkProperties(n)?.linkAddresses?.mapNotNull { la -> (la.address as? java.net.Inet4Address)?.takeIf { it.isSiteLocalAddress }?.hostAddress } ?: emptyList()
+            else emptyList()
+        }
+        val ip = explicitIp ?: wifiIps.firstOrNull()
+        if (ip.isNullOrBlank()) { reportHybridStatus("Sambungkan HP ke router Wi-Fi lokal terlebih dahulu."); return }
+        startHostInternal(roomName, code, false, ip)
+    }
+
+    private fun startHostInternal(roomNameInput: String, customRoomCode: String, useHotspot: Boolean, explicitIp: String = "") {
         stopAllConnections()
+        val epoch = transportEpoch
         val roomName = roomNameInput.trim().uppercase().take(16).ifBlank { "POSKO-01" }
         val roomCode = customRoomCode.trim().filter { it.isLetterOrDigit() }.uppercase()
             .take(8)
@@ -225,14 +590,19 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 connectionRole = ConnectionRole.HOST,
                 connectionState = ConnectionState.STARTING_HOST,
-                connectionMessage = "Menyiapkan Hotspot Wi-Fi lokal...",
+                connectionMessage = if (useHotspot) "Menyiapkan Hotspot Wi-Fi lokal..." else "Menyiapkan Host pada LAN yang tersedia...",
                 hostDisconnectAlert = null,
                 simulationEnabled = false,
             )
         }
 
-        hotspotManager.startHotspot { result ->
+        fun startServer(result: HotspotManager.HotspotResult) {
+            if (epoch != transportEpoch) return
             val ip = result.hostIp.ifBlank { Protocol.getPrimaryLocalIp() }
+            if (ip.isBlank()) {
+                _uiState.update { it.copy(connectionState = ConnectionState.ERROR, connectionMessage = "IP jaringan lokal belum tersedia. Aktifkan hotspot manual atau LAN.") }
+                return
+            }
             val info = HotspotInfo(
                 active = true,
                 isLocalOnlyHotspot = result.isLocalOnlyHotspot,
@@ -250,13 +620,20 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 hostPeerId = peerId,
                 roomName = roomName,
                 roomCode = roomCode,
+                bindIp = ip,
                 callbacks = object : WalkieHostServer.Callbacks {
                     override fun onRosterChanged(members: List<PeerMember>) {
+                        if (epoch != transportEpoch) return
                         _uiState.update { it.copy(members = members) }
                     }
 
                     override fun onFloorChanged(channel: Int, speakerId: String?, speakerCallSign: String?) {
+                        if (epoch != transportEpoch) return
                         if (channel != _uiState.value.currentChannel) return
+                        if (speakerId == null || speakerId == peerId) audioEngine.resetPlayback()
+                        if (speakerId == null && pttHeld && _uiState.value.radioState == RadioTxState.TX) {
+                            pttHeld = false; stopTransmitImmediate()
+                        }
                         _uiState.update { state ->
                             when {
                                 speakerId == null -> state.copy(
@@ -278,24 +655,28 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
-                    override fun onAudioReceived(channel: Int, senderCallSign: String, encodedAudio: ByteArray) {
+                    override fun onAudioReceived(channel: Int, senderCallSign: String, encodedAudio: ByteArray, seq: Int, senderHash: Int) {
+                        if (epoch != transportEpoch) return
                         if (channel != _uiState.value.currentChannel) return
-                        audioEngine.playEncodedFrame(encodedAudio) { bars ->
+                        audioEngine.playEncodedFrame(encodedAudio, seq, senderHash) { bars ->
                             _uiState.update { it.copy(waveform = bars) }
                         }
                     }
 
                     override fun onCallAlertReceived(channel: Int, fromCallSign: String) {
+                        if (epoch != transportEpoch) return
                         if (channel == _uiState.value.currentChannel) {
                             triggerIncomingCallAlert(fromCallSign, isSim = false)
                         }
                     }
 
                     override fun onChatReceived(message: LocalChatMessage) {
+                        if (epoch != transportEpoch) return
                         appendMessage(message)
                     }
 
                     override fun onServerError(message: String) {
+                        if (epoch != transportEpoch) return
                         _uiState.update {
                             it.copy(
                                 connectionState = ConnectionState.ERROR,
@@ -326,6 +707,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+        if (useHotspot) hotspotManager.startHotspot(::startServer)
+        else startServer(HotspotManager.HotspotResult(success = true, hostIp = explicitIp,
+            fallbackNote = "LAN / extended Wi-Fi aktif; tidak perlu membuat hotspot baru."))
     }
 
     // ---------------------------------------------------------
@@ -361,18 +745,27 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     fun connectToHost(hostIp: String, controlPort: Int, roomCode: String) {
         val cleanIp = hostIp.trim()
         val cleanCode = roomCode.trim().uppercase()
-        if (cleanIp.isBlank() || cleanCode.isBlank()) {
-            _uiState.update { it.copy(snackbarEvent = "Isi alamat IP Host dan kode ruangan terlebih dahulu.") }
+        val octets = cleanIp.split('.')
+        val localAddress = octets.size == 4 && octets.all { it.toIntOrNull()?.let { n -> n in 0..255 } == true } &&
+            (octets[0] == "10" || (octets[0] == "192" && octets[1] == "168") ||
+                (octets[0] == "172" && (octets[1].toIntOrNull() ?: -1) in 16..31) ||
+                (octets[0] == "169" && octets[1] == "254"))
+        if (!localAddress || controlPort !in 1..65535 || cleanCode.isBlank()) {
+            _uiState.update { it.copy(snackbarEvent = "Masukkan IPv4 privat Host, port, dan kode ruangan lokal.") }
             return
         }
 
         stopAllConnections()
-        updateSettings { it.copy(lastHostIp = cleanIp, lastRoomCode = cleanCode) }
+        val epoch = transportEpoch
+        lastLocal = LocalRoom(cleanIp, controlPort, cleanCode)
+        updateSettings { it.copy(lastHostIp = cleanIp, lastRoomCode = "") }
 
         val client = WalkieClient(
             peerId = peerId,
+            localNetwork = localNetworkFor(cleanIp),
             callbacks = object : WalkieClient.Callbacks {
                 override fun onConnected(hostIp: String, roomName: String) {
+                    if (epoch != transportEpoch) return
                     _uiState.update {
                         it.copy(
                             connectionRole = ConnectionRole.CLIENT,
@@ -383,10 +776,13 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                             hotspotInfo = it.hotspotInfo.copy(hostIp = hostIp, roomName = roomName, roomCode = cleanCode),
                         )
                     }
+                    lastTransportSwitch = android.os.SystemClock.elapsedRealtime()
+                    reportHybridStatus("Lokal terhubung")
                     vibrate(35L)
                 }
 
                 override fun onConnecting(message: String) {
+                    if (epoch != transportEpoch) return
                     _uiState.update {
                         it.copy(
                             connectionRole = ConnectionRole.CLIENT,
@@ -397,7 +793,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 override fun onDisconnected(reason: String, hostShutdown: Boolean) {
+                    if (epoch != transportEpoch) return
+                    pttHeld = false
                     stopTransmitImmediate()
+                    audioEngine.resetPlayback()
                     val s = _uiState.value.settings
                     toneSynth.playDisconnectAlert(s.volume)
                     vibrate(90L)
@@ -411,9 +810,11 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                             hostDisconnectAlert = reason,
                         )
                     }
+                    maybeFallback(hostShutdown)
                 }
 
                 override fun onLatencyUpdated(latencyMs: Int) {
+                    if (epoch != transportEpoch) return
                     val bars = when {
                         latencyMs <= 30 -> 4
                         latencyMs <= 80 -> 3
@@ -424,10 +825,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 override fun onRosterUpdated(members: List<PeerMember>) {
+                    if (epoch != transportEpoch) return
                     _uiState.update { it.copy(members = members) }
                 }
 
                 override fun onPttGranted(channel: Int) {
+                    if (epoch != transportEpoch) return
                     if (pttHeld && channel == _uiState.value.currentChannel) {
                         beginAudioTransmit(isHost = false)
                     } else {
@@ -436,6 +839,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 override fun onPttBusy(channel: Int, speakerCallSign: String) {
+                    if (epoch != transportEpoch) return
                     pttHeld = false
                     val s = _uiState.value.settings
                     toneSynth.playChannelBusy(s.volume)
@@ -450,7 +854,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 override fun onFloorChanged(channel: Int, speakerId: String?, speakerCallSign: String?) {
+                    if (epoch != transportEpoch) return
                     if (channel != _uiState.value.currentChannel) return
+                    if (speakerId == null || speakerId == peerId) audioEngine.resetPlayback()
+                    if (speakerId == null && pttHeld && _uiState.value.radioState == RadioTxState.TX) {
+                        pttHeld = false; stopTransmitImmediate()
+                    }
                     _uiState.update { state ->
                         when {
                             speakerId == null -> state.copy(
@@ -472,20 +881,23 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
-                override fun onAudioReceived(channel: Int, encodedAudio: ByteArray) {
+                override fun onAudioReceived(channel: Int, encodedAudio: ByteArray, seq: Int, senderHash: Int) {
+                    if (epoch != transportEpoch) return
                     if (channel != _uiState.value.currentChannel) return
-                    audioEngine.playEncodedFrame(encodedAudio) { bars ->
+                    audioEngine.playEncodedFrame(encodedAudio, seq, senderHash) { bars ->
                         _uiState.update { it.copy(waveform = bars) }
                     }
                 }
 
                 override fun onCallAlertReceived(channel: Int, fromCallSign: String) {
+                    if (epoch != transportEpoch) return
                     if (channel == _uiState.value.currentChannel) {
                         triggerIncomingCallAlert(fromCallSign, isSim = false)
                     }
                 }
 
                 override fun onChatReceived(message: LocalChatMessage) {
+                    if (epoch != transportEpoch) return
                     appendMessage(message)
                 }
             },
@@ -629,7 +1041,21 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun stopAllConnections() {
+        transportEpoch++
+        preferLocalJob?.cancel()
+        preferLocalJob = null
+        if (directInUse) { directInUse = false; wifiDirectLink.disconnect() }
+        pttHeld = false
+        pendingPttTimeout?.cancel()
+        fallbackJob?.cancel()
+        fallbackJob = null
+        onlineClient?.dispose()
+        onlineClient = null
+        txLimitJob?.cancel()
         stopTransmitImmediate()
+        audioEngine.resetPlayback()
+        audioEngine.selectCodec(AudioCodecMode.ADPCM_V1)
+        clearLocation()
         simJob?.cancel()
         simJob = null
         simBusyOverrideJob?.cancel()
@@ -644,6 +1070,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
         _uiState.update { state ->
             state.copy(
+                codecLabel = audioEngine.currentCodecLabel(),
                 simulationEnabled = false,
                 connectionRole = ConnectionRole.NONE,
                 connectionState = ConnectionState.DISCONNECTED,
@@ -697,14 +1124,20 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
-            ConnectionRole.CLIENT -> {
+            ConnectionRole.CLIENT, ConnectionRole.ONLINE -> {
                 if (state.connectionState != ConnectionState.CONNECTED) {
                     pttHeld = false
                     _uiState.update { it.copy(snackbarEvent = "Belum terhubung ke Host. Buka tab KONEKSI.") }
                     return
                 }
                 _uiState.update { it.copy(radioState = RadioTxState.TX_REQUESTING) }
-                walkieClient?.requestPtt(state.currentChannel)
+                if (state.connectionRole == ConnectionRole.ONLINE) onlineClient?.requestPtt(state.currentChannel)
+                else walkieClient?.requestPtt(state.currentChannel)
+                pendingPttTimeout?.cancel()
+                pendingPttTimeout = viewModelScope.launch {
+                    delay(2500L)
+                    if (_uiState.value.radioState == RadioTxState.TX_REQUESTING) releasePtt()
+                }
             }
 
             ConnectionRole.SIMULATION -> {
@@ -722,6 +1155,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun beginAudioTransmit(isHost: Boolean, isSimOnly: Boolean = false) {
+        if (!pttHeld) return
+        pendingPttTimeout?.cancel()
+        audioEngine.resetPlayback()
         val s = _uiState.value.settings
         if (s.rogerBeepEnabled) toneSynth.playPttStart(s.volume)
         vibrate(28L)
@@ -736,11 +1172,15 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         }
 
         val ch = _uiState.value.currentChannel
+        txLimitJob?.cancel()
+        txLimitJob = viewModelScope.launch { delay(60000L); if (pttHeld) releasePtt() }
         audioEngine.startTransmit(
             onEncodedFrame = { encoded ->
                 if (!isSimOnly) {
                     if (isHost) {
                         hostServer?.sendHostAudio(ch, encoded)
+                    } else if (_uiState.value.connectionRole == ConnectionRole.ONLINE) {
+                        onlineClient?.sendAudioFrame(ch, encoded)
                     } else {
                         walkieClient?.sendAudioFrame(ch, encoded)
                     }
@@ -750,7 +1190,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(waveform = bars) }
             },
             onError = { err ->
-                pttHeld = false
+                viewModelScope.launch { releasePtt() }
                 _uiState.update {
                     it.copy(radioState = RadioTxState.STANDBY, snackbarEvent = err)
                 }
@@ -762,6 +1202,8 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         val wasTransmitting = pttHeld || _uiState.value.radioState == RadioTxState.TX ||
             _uiState.value.radioState == RadioTxState.TX_REQUESTING
         pttHeld = false
+        pendingPttTimeout?.cancel()
+        txLimitJob?.cancel()
         stopTransmitImmediate()
 
         val state = _uiState.value
@@ -769,6 +1211,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         when (state.connectionRole) {
             ConnectionRole.HOST -> hostServer?.releaseHostPtt(ch)
             ConnectionRole.CLIENT -> walkieClient?.releasePtt(ch)
+            ConnectionRole.ONLINE -> onlineClient?.releasePtt(ch)
             else -> Unit
         }
 
@@ -803,6 +1246,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 hostServer?.sendHostCallAlert(state.currentChannel)
                 _uiState.update { it.copy(snackbarEvent = "Sinyal CALL dikirim ke CH ${state.currentChannel}") }
             }
+            ConnectionRole.ONLINE -> {
+                onlineClient?.sendCallAlert(state.currentChannel)
+                _uiState.update { it.copy(snackbarEvent = "Sinyal CALL online dikirim ke CH ${state.currentChannel}") }
+            }
             ConnectionRole.CLIENT -> {
                 walkieClient?.sendCallAlert(state.currentChannel)
                 _uiState.update { it.copy(snackbarEvent = "Sinyal CALL dikirim ke CH ${state.currentChannel}") }
@@ -836,6 +1283,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         when (state.connectionRole) {
             ConnectionRole.HOST -> hostServer?.sendHostChat(state.currentChannel, clean)
             ConnectionRole.CLIENT -> walkieClient?.sendChat(state.currentChannel, clean)
+            ConnectionRole.ONLINE -> onlineClient?.sendChat(state.currentChannel, clean)
             ConnectionRole.SIMULATION -> {
                 appendMessage(
                     LocalChatMessage(

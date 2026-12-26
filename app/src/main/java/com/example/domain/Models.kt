@@ -1,5 +1,7 @@
 package com.example.domain
 
+import com.example.core.hybrid.HybridStatus
+
 enum class AppTab {
     RADIO,
     CONNECT,
@@ -29,6 +31,7 @@ enum class ConnectionRole {
     NONE,
     HOST,
     CLIENT,
+    ONLINE,
     SIMULATION,
 }
 
@@ -183,4 +186,5 @@ data class TronTalkUiState(
     val showGuideDialog: Boolean = false,
     val showQrScanner: Boolean = false,
     val showCallSignDialog: Boolean = false,
+    val hybrid: HybridStatus = HybridStatus(),
 )

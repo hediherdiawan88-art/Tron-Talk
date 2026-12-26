@@ -13,14 +13,17 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import android.os.SystemClock
 import com.example.domain.AudioOutputMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -31,8 +34,10 @@ import kotlin.math.sqrt
  */
 class PttAudioEngine(
     context: Context,
-    private val codec: AudioCodec = ImaAdpcmCodec(),
+    codec: AudioCodec = ImaAdpcmCodec(),
 ) {
+    @Volatile private var codec: AudioCodec = codec
+    private val codecLock = Any()
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -45,6 +50,59 @@ class PttAudioEngine(
 
     private var audioTrack: AudioTrack? = null
     private val trackLock = Any()
+    private val jitter = AdaptiveJitterBuffer()
+    private val playbackLock = Any()
+    private var playbackJob: Job? = null
+    private var activeStream: Int? = null
+    @Volatile private var playbackWaveform: ((List<Float>) -> Unit)? = null
+    private val legacySequence = AtomicInteger()
+    private val playbackGeneration = AtomicInteger()
+    private val recordGeneration = AtomicInteger()
+    private val recorderLock = Any()
+
+    /**
+     * Only OPUS_V2 rooms that negotiated support on every endpoint may select it.
+     * If unavailable, returns false rather than sending incompatible ADPCM.
+     * The session owner can then negotiate ADPCM_V1 explicitly.
+     */
+    fun selectCodec(mode: AudioCodecMode, confirmedByAllPeers: Boolean = false): Boolean {
+        synchronized(codecLock) {
+            if (isRecording.get()) return false
+            if (mode == AudioCodecMode.OPUS_V2 && !confirmedByAllPeers) return false
+            if ((mode == AudioCodecMode.OPUS_V2) == (codec is AndroidOpusCodec)) return true
+            val next = when (mode) {
+                AudioCodecMode.ADPCM_V1 -> ImaAdpcmCodec()
+                AudioCodecMode.OPUS_V2 -> AndroidOpusCodec.tryCreate() ?: return false
+            }
+            resetPlayback()
+            val previous = codec
+            codec = next
+            runCatching { previous.close() }
+            return true
+        }
+    }
+
+    fun currentCodecLabel(): String = codec.label
+
+    fun resetPlayback() {
+        synchronized(playbackLock) {
+            playbackGeneration.incrementAndGet()
+            activeStream = null
+            jitter.reset()
+            playbackWaveform = null
+            playbackJob?.cancel()
+            playbackJob = null
+        }
+        synchronized(trackLock) {
+            runCatching {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.stop()
+                audioTrack?.release()
+            }
+            audioTrack = null
+        }
+    }
 
     @Volatile
     private var playbackVolume: Float = 0.8f
@@ -98,17 +156,21 @@ class PttAudioEngine(
         onWaveform: (List<Float>) -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (isRecording.getAndSet(true)) return
+        synchronized(recorderLock) {
+        val (selectedCodec, generation) = synchronized(codecLock) {
+            if (isRecording.getAndSet(true)) return
+            codec to recordGeneration.incrementAndGet()
+        }
+        resetPlayback()
         recordJob = scope.launch {
-            val sampleRate = codec.sampleRate
-            val frameSamples = codec.frameSamples
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(frameSamples * 4)
-
+            val sampleRate = selectedCodec.sampleRate
+            val frameSamples = selectedCodec.frameSamples
             val recorder = runCatching {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(frameSamples * 4)
                 AudioRecord(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     sampleRate,
@@ -119,25 +181,39 @@ class PttAudioEngine(
             }.getOrNull()
 
             if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                isRecording.set(false)
-                onError("Mikrofon tidak dapat diinisialisasi.")
+                recorder?.release()
+                synchronized(recorderLock) {
+                    if (generation == recordGeneration.get()) {
+                        isRecording.set(false)
+                        onError("Mikrofon tidak dapat diinisialisasi.")
+                    }
+                }
                 return@launch
             }
 
-            audioRecord = recorder
-            attachAudioEffects(recorder.audioSessionId)
-
             val pcm = ShortArray(frameSamples)
             try {
-                recorder.startRecording()
-                while (isActive && isRecording.get()) {
+                synchronized(recorderLock) {
+                    if (!isRecording.get() || generation != recordGeneration.get()) {
+                        recorder.release()
+                        return@launch
+                    }
+                    audioRecord = recorder
+                    attachAudioEffects(recorder.audioSessionId)
+                    selectedCodec.beginTransmit()
+                    recorder.startRecording()
+                }
+                while (isActive && isRecording.get() && generation == recordGeneration.get()) {
                     var readTotal = 0
                     while (readTotal < frameSamples && isActive && isRecording.get()) {
                         val read = recorder.read(pcm, readTotal, frameSamples - readTotal)
+                        if (read < 0 && generation == recordGeneration.get() && isRecording.get()) {
+                            error("Pembacaan mikrofon gagal: " + read)
+                        }
                         if (read <= 0) break
                         readTotal += read
                     }
-                    if (readTotal <= 0) continue
+                    if (readTotal <= 0 || readTotal < frameSamples || !isRecording.get() || generation != recordGeneration.get()) continue
 
                     var sumSq = 0.0
                     val gain = micSensitivity
@@ -153,16 +229,22 @@ class PttAudioEngine(
                     }
 
                     onWaveform(buildWaveformBars(pcm, readTotal))
-                    val encoded = codec.encode(if (readTotal == frameSamples) pcm else pcm.copyOf(readTotal))
-                    if (encoded.isNotEmpty()) {
+                    val encoded = selectedCodec.encode(pcm)
+                    if (encoded.isNotEmpty() && isRecording.get() && generation == recordGeneration.get()) {
                         onEncodedFrame(encoded)
                     }
                 }
             } catch (e: Exception) {
-                onError("Gangguan mikrofon: ${e.message ?: "error"}")
+                if (generation == recordGeneration.get()) onError("Gangguan mikrofon: ${e.message ?: "error"}")
             } finally {
-                releaseRecorderOnly()
+                synchronized(recorderLock) {
+                    if (generation == recordGeneration.get()) {
+                        releaseRecorderOnly()
+                        isRecording.set(false)
+                    }
+                }
             }
+        }
         }
     }
 
@@ -185,10 +267,13 @@ class PttAudioEngine(
     }
 
     fun stopTransmit() {
-        isRecording.set(false)
-        recordJob?.cancel()
-        recordJob = null
-        releaseRecorderOnly()
+        synchronized(recorderLock) {
+            isRecording.set(false)
+            recordGeneration.incrementAndGet()
+            recordJob?.cancel()
+            recordJob = null
+            releaseRecorderOnly()
+        }
     }
 
     private fun releaseRecorderOnly() {
@@ -209,14 +294,69 @@ class PttAudioEngine(
         audioRecord = null
     }
 
-    fun playEncodedFrame(encoded: ByteArray, onWaveform: (List<Float>) -> Unit) {
-        val pcm = codec.decode(encoded)
-        if (pcm.isEmpty()) return
-        onWaveform(buildWaveformBars(pcm, pcm.size))
-        synchronized(trackLock) {
-            val track = ensureAudioTrack()
-            runCatching {
-                track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+    /** Legacy arrival-order API: still buffered; sequence loss detection requires the overload. */
+    fun playEncodedFrame(encoded: ByteArray, onWaveform: (List<Float>) -> Unit) =
+        playEncodedFrame(encoded, legacySequence.incrementAndGet(), 0, onWaveform)
+
+    /**
+     * Receiver calls with authenticated sender and original transport sequence.
+     * Reset on floor/channel/reconnect transitions so queued voice cannot bleed
+     * over to another session.
+     */
+    fun playEncodedFrame(encoded: ByteArray, seq: Int, senderHash: Int, onWaveform: (List<Float>) -> Unit) {
+        if (isRecording.get()) return
+        synchronized(playbackLock) {
+            if (activeStream != senderHash) {
+                jitter.reset()
+                activeStream = senderHash
+                playbackGeneration.incrementAndGet()
+                playbackJob?.cancel()
+                playbackJob = null
+                synchronized(trackLock) {
+                    runCatching { audioTrack?.pause(); audioTrack?.flush(); audioTrack?.release() }
+                    audioTrack = null
+                }
+                runCatching { codec.resetDecoder() }
+            }
+            playbackWaveform = onWaveform
+            if (!jitter.offer(seq, encoded, SystemClock.elapsedRealtime())) return
+            if (playbackJob?.isActive == true) return
+            val token = playbackGeneration.get()
+            playbackJob = scope.launch {
+                while (isActive && token == playbackGeneration.get()) {
+                    val result = jitter.poll(SystemClock.elapsedRealtime())
+                    if (result is AdaptiveJitterBuffer.Result.Idle) {
+                        // Mark idle only after a final synchronized check; an
+                        // arrival racing the poll must start a new consumer.
+                        synchronized(playbackLock) {
+                            if (token == playbackGeneration.get() && jitter.queuedPackets == 0) {
+                                playbackJob = null
+                                runCatching { codec.resetDecoder() }
+                                return@launch
+                            }
+                        }
+                        continue
+                    }
+                    if (result is AdaptiveJitterBuffer.Result.Wait) {
+                        delay(4)
+                        continue
+                    }
+                    val current = codec
+                    val pcm = when (result) {
+                        is AdaptiveJitterBuffer.Result.Frame -> runCatching { current.decode(result.bytes) }.getOrElse { ShortArray(current.frameSamples) }
+                        AdaptiveJitterBuffer.Result.Missing -> ShortArray(current.frameSamples)
+                        else -> ShortArray(0)
+                    }
+                    if (pcm.isNotEmpty() && token == playbackGeneration.get()) {
+                        playbackWaveform?.invoke(buildWaveformBars(pcm, pcm.size))
+                        synchronized(trackLock) {
+                            if (token == playbackGeneration.get() && !isRecording.get()) {
+                                runCatching { ensureAudioTrack().write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING) }
+                            }
+                        }
+                    }
+                    delay(4)
+                }
             }
         }
     }
@@ -259,6 +399,8 @@ class PttAudioEngine(
 
     fun release() {
         stopTransmit()
+        resetPlayback()
+        runCatching { codec.close() }
         synchronized(trackLock) {
             runCatching {
                 audioTrack?.stop()

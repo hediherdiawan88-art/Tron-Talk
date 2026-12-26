@@ -86,6 +86,7 @@ fun ConnectionHubScreen(
     onRequestWifiPermission: () -> Unit,
     onToggleSimulation: (Boolean) -> Unit,
     onOpenGuide: () -> Unit,
+    onOpenHybrid: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTronPalette.current
@@ -115,6 +116,9 @@ fun ConnectionHubScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            OutlinedButton(onClick = onOpenHybrid, modifier = Modifier.fillMaxWidth().testTag("hybrid_radio_connect")) {
+                Text("HYBRID RADIO 2.0  ·  " + state.hybrid.mode.name)
+            }
             // Hero Banner Card with generated wireless HT illustration
             Surface(
                 shape = RoundedCornerShape(18.dp),

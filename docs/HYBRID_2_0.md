@@ -1,0 +1,43 @@
+# Tron Talk 2.0 — Hybrid Radio (alpha01)
+
+Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka jalur internet bila pengguna memilihnya. Ini **branch uji**, bukan pengganti rilis stabil dan belum merupakan hasil uji komunikasi fisik.
+
+| Fitur | Status implementasi |
+| --- | --- |
+| Hotspot lokal v1 | Dipertahankan; soket LAN dibatasi ke IPv4 privat/antarmuka yang dipilih. |
+| Extended LAN (router/repeater/mesh Wi-Fi fisik) | Host pada Wi-Fi yang telah tersambung, tanpa membuat AP baru. Bergabung IP/QR. |
+| Wi-Fi Direct | Adapter Android createGroup / join terpilih melalui izin OS, IP group owner diteruskan ke host/client LAN. Uji hardware masih diperlukan. |
+| Wi-Fi Aware (NAN) & BLE | Discovery real, capability checks, timeout 90 detik, identitas sementara, opt-in. **Belum data path/audio NAN atau BLE.** |
+| Relay multi-hop | Protokol kontrol autentikasi, TTL ≤8, dedup, batas payload dan waktu hidup. Unit test menguji pengiriman ulang, loop/expiry/tamper. **Belum terhubung ke data path multi-radio atau relay audio antarponsel.** Router/mesh Wi-Fi fisik dapat memperluas LAN bila semua node satu jaringan. |
+| Hybrid otomatis | Lokal dahulu, fallback ke WSS yang dikonfigurasi setelah Host hilang dan internet tervalidasi. Kembali ke Host lokal saat idle setelah probe, atau manual; autentikasi ulang. Tidak menyatukan dua ruangan yang berbeda secara diam-diam. |
+| Online (WebSocket relay) | Server Node + adapter Android; ruangan dengan token random 32-byte, kontrol PTT, channel, koneksi ulang, audio AES-GCM dan autentikasi. TLS/WSS wajib untuk klien. Server belum dideploy. |
+| Codec native Opus | Platform MediaCodec 48 kHz/24 kbps, untuk ruang online yang secara eksplisit ditetapkan Opus; JOIN_OK harus cocok. ADPCM tetap default/kompatibel dengan 1.0. Tidak mencampur format paket. Perlu uji perangkat. |
+| Adaptive jitter buffer | Reordering, dedup, batas antrean/delay, concealment loss, reset saat stream berubah. |
+| Foreground service | Opt-in dari UI dengan izin mic/notifikasi; notifikasi aktif dan tombol putus/hentikan. Tujuannya RX saat layar terkunci; tidak auto-start reboot. Mik tetap nonaktif saat tidak PTT, TX dihentikan saat fokus hilang. Uji Android fisik diperlukan. |
+| Tombol PTT fisik | Volume+ dan event headset kompatibel hanya saat Radio terbuka/fokus; tidak membajak tombol volume sistem pada layar terkunci. PTT timeout dan pembatalan release mencegah grant lama. |
+| Peta/lokasi opsional | Pratinjau lokasi perkiraan satu kali; berbagi hanya atas tombol pengguna sebagai pesan channel. Buka pratinjau di aplikasi peta bila dipilih. Belum peta anggota live, tidak ada pelacakan otomatis. |
+| Private room, 16 channel, CALL & chat | Ruangan online berundang, kontrol floor per-channel; tidak ada kanal anonim publik atau panggilan pribadi point-to-point pada alpha ini. |
+
+## Cara uji
+
+1. Buka **Koneksi / Setelan → HYBRID RADIO 2.0**.
+2. Lokal: dua ponsel dengan data seluler mati, hotspot atau router yang sama. Buat Host, gabungkan Client, pilih channel; uji tombol PTT, tab lain, tekan-lepas cepat, dan putus koneksi. Extended LAN tidak menambah jangkauan perangkat keras, tetapi memanfaatkan cakupan AP/repeater/mesh.
+3. Direct: hentikan hotspot, pilih Buat grup Wi-Fi Direct, di ponsel kedua cari Direct dan pilih peer yang benar. Masukkan kode ruangan yang ditampilkan Host. Terima dialog sambungan Android jika diminta. Uji terpisah dari SoftAP; tidak semua radio mendukung kombinasi NAN/P2P/SoftAP.
+4. Nearby: pilih BLE atau NAN, periksa status dukungan dan izin perangkat. Discovery bukan koneksi suara.
+5. Online: ikuti [server/README.md](../server/README.md) untuk server pribadi dengan WSS. Masukkan endpoint `wss://.../radio`, ID ruangan, token random, codec yang dipin pada server. Jangan ekspos port LAN 45677–45679 ke internet. Bila memakai Cloudflare Tunnel gunakan endpoint HTTPS/WSS yang diteruskan ke server private; tidak boleh menganggap domain sudah dikonfigurasi. Uji dengan dua HP pada jaringan berbeda.
+6. AUTO: konfigurasi ruang online lalu gabung Host lokal. Putus Host tanpa menutup ruangan sengaja, periksa fallback hanya jika ada internet valid. Coba Host lokal kembali ketika PTT idle.
+7. Layanan foreground: nyalakan dari aplikasi terbuka, beri izin notifikasi/mik; matikan layar dan uji RX, lalu gunakan notifikasi untuk menghentikan. Jangan berharap tombol volume latar bekerja pada semua HP.
+8. Lokasi: tekan pratinjau, pastikan perkiraan belum dikirim, lalu bagikan ke ruangan yang memang dimaksud atau hapus. Data tidak disimpan sebagai riwayat lokasi.
+9. Lakukan pengukuran packet-loss, delay, battery usage, dan uji headset. Jangan gunakan untuk keadaan darurat sebelum validasi menyeluruh.
+
+## Keamanan dan privasi
+
+- Tidak ada kredensial atau server produksi yang dibundel. Token relay di memori, tidak disimpan ke disk; backup Android dimatikan. Kode LAN lama tidak lagi disimpan di preferensi.
+- Pisahkan server relay dari data sekolah. Jangan memasang ke server produksi tanpa persetujuan, autentikasi, firewall dan isolasi.
+- Server relay mengenal token/room key, sehingga bukan E2EE. Mode LAN lama hanya untuk jaringan tepercaya; kode enam digit tidak setara rahasia kuat.
+- Tidak merekam suara secara otomatis. Data audio dan daftar anggota sementara; pesan/lokasi yang dibagikan bisa dilihat anggota channel. Jangan mengirim data pribadi sensitif pada jaringan yang belum diaudit.
+- Bila hardware tidak mendukung, tampilkan status nyata atau gunakan jalur yang tersedia. Tidak ada klaim menambah daya pancar/frekuensi HP.
+
+## Build
+
+Branch masih menggunakan SDK 37, Gradle 9.3.1 dan AGP 9.1.1. Plugin cloud yang tidak digunakan (Google services, Secrets, KSP, pengunduh JDK otomatis) dilepas; proyek memakai JDK lokal. Debug keystore standar digunakan bila keystore AI Studio lokal tidak ada. Jangan commit signing key. Pemeriksaan unit dan loopback tidak menggantikan build APK dan uji perangkat.

@@ -1,5 +1,7 @@
 # TRON TALK 📻
 
+> **Branch uji Hybrid Radio 2.0 Alpha 01.** Lihat [rincian fitur, status implementasi, keterbatasan dan skenario uji 2.0](docs/HYBRID_2_0.md) serta [server relay Internet](server/README.md). Belum ada endpoint produksi atau hasil pengujian dua HP. Cabang `main` tetap versi awal 1.0.
+
 **Offline Walkie-Talkie untuk Android**
 
 TRON TALK mengusung pengalaman menggunakan HT digital dengan komunikasi Push-to-Talk melalui jaringan Wi-Fi lokal. Satu ponsel bertindak sebagai Host/AP; perangkat lain bergabung sebagai Client pada jaringan tersebut. Tujuannya adalah komunikasi suara langsung tanpa membutuhkan layanan internet, server eksternal, akun, atau paket data.

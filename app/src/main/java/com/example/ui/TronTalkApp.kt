@@ -68,6 +68,7 @@ import com.example.domain.AppTab
 import com.example.domain.AudioOutputMode
 import com.example.ui.components.ChassisBackdrop
 import com.example.ui.components.GuideAndArchitectureDialog
+import com.example.ui.components.HybridRadioDialog
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.screens.ConnectionHubScreen
 import com.example.ui.screens.RadioConsoleScreen
@@ -123,6 +124,7 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var showHybrid by remember { mutableStateOf(false) }
 
     fun syncPermissions() {
         val hasMic = ContextCompat.checkSelfPermission(
@@ -144,7 +146,8 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                 Manifest.permission.ACCESS_FINE_LOCATION,
             ) == PackageManager.PERMISSION_GRANTED
         }
-        viewModel.updatePermissions(hasMic, hasCam, hasNearby)
+        val local = Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+        viewModel.updatePermissions(hasMic, hasCam, hasNearby && local)
     }
 
     val micLauncher = rememberLauncherForActivityResult(
@@ -340,7 +343,6 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                         val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                             arrayOf(
                                                 Manifest.permission.NEARBY_WIFI_DEVICES,
-                                                Manifest.permission.ACCESS_FINE_LOCATION,
                                             )
                                         } else {
                                             arrayOf(
@@ -348,10 +350,11 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                                 Manifest.permission.ACCESS_COARSE_LOCATION,
                                             )
                                         }
-                                        wifiLauncher.launch(perms)
+                                        wifiLauncher.launch(if (Build.VERSION.SDK_INT >= 37) perms + "android.permission.ACCESS_LOCAL_NETWORK" else perms)
                                     },
                                     onToggleSimulation = viewModel::setSimulationMode,
                                     onOpenGuide = { viewModel.showGuideDialog(true) },
+                                    onOpenHybrid = { showHybrid = true },
                                 )
 
                                 AppTab.ROSTER -> RosterScreen(
@@ -376,12 +379,15 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                     onToggleAutoReconnect = viewModel::toggleAutoReconnect,
                                     onToggleSimulation = viewModel::setSimulationMode,
                                     onOpenGuide = { viewModel.showGuideDialog(true) },
+                                    onOpenHybrid = { showHybrid = true },
                                 )
                             }
                         }
                     }
                 }
             }
+
+            if (showHybrid) HybridRadioDialog(state, viewModel, onDismiss = { showHybrid = false })
 
             if (state.showGuideDialog) {
                 GuideAndArchitectureDialog(onDismiss = { viewModel.showGuideDialog(false) })

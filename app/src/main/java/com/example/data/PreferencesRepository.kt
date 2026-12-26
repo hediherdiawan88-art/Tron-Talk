@@ -54,7 +54,7 @@ class PreferencesRepository(private val context: Context) {
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
             lastHostIp = prefs[Keys.LAST_HOST_IP] ?: "",
-            lastRoomCode = prefs[Keys.LAST_ROOM_CODE] ?: "",
+            lastRoomCode = "",
         )
     }
 
@@ -73,7 +73,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.KEEP_SCREEN_ON] = settings.keepScreenOn
             prefs[Keys.AUTO_RECONNECT] = settings.autoReconnect
             prefs[Keys.LAST_HOST_IP] = settings.lastHostIp
-            prefs[Keys.LAST_ROOM_CODE] = settings.lastRoomCode
+            prefs.remove(Keys.LAST_ROOM_CODE)
         }
     }
 }

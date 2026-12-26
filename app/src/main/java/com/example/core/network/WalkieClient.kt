@@ -1,5 +1,6 @@
 package com.example.core.network
 
+import android.net.Network
 import com.example.core.crypto.RoomCrypto
 import com.example.domain.HotspotInfo
 import com.example.domain.LocalChatMessage
@@ -34,6 +35,7 @@ import javax.crypto.spec.SecretKeySpec
 class WalkieClient(
     private val peerId: String,
     private val callbacks: Callbacks,
+    private val localNetwork: Network? = null,
 ) {
     interface Callbacks {
         fun onConnected(hostIp: String, roomName: String)
@@ -44,7 +46,7 @@ class WalkieClient(
         fun onPttGranted(channel: Int)
         fun onPttBusy(channel: Int, speakerCallSign: String)
         fun onFloorChanged(channel: Int, speakerId: String?, speakerCallSign: String?)
-        fun onAudioReceived(channel: Int, encodedAudio: ByteArray)
+        fun onAudioReceived(channel: Int, encodedAudio: ByteArray, seq: Int, senderHash: Int)
         fun onCallAlertReceived(channel: Int, fromCallSign: String)
         fun onChatReceived(message: LocalChatMessage)
     }
@@ -116,7 +118,7 @@ class WalkieClient(
     private fun runSingleSession(hostIp: String, controlPort: Int, roomCode: String): Boolean {
         var hostRequestedShutdown = false
         try {
-            val s = Socket()
+            val s = localNetwork?.socketFactory?.createSocket() ?: Socket()
             s.tcpNoDelay = true
             s.connect(InetSocketAddress(hostIp, controlPort), 5000)
             s.soTimeout = 15000
@@ -127,7 +129,7 @@ class WalkieClient(
             val out = DataOutputStream(s.getOutputStream())
             output = out
 
-            val localUdp = DatagramSocket().apply { soTimeout = 1000 }
+            val localUdp = DatagramSocket().apply { soTimeout = 1000; localNetwork?.bindSocket(this) }
             udpSocket = localUdp
 
             val challenge = Protocol.readJsonFrame(input) ?: return false
@@ -258,7 +260,7 @@ class WalkieClient(
                 val header = Protocol.decodeAudioPacket(pkt.data, pkt.length) ?: continue
                 if (header.channel != currentChannel) continue
                 val plain = RoomCrypto.decrypt(header.encryptedPayload, key) ?: continue
-                callbacks.onAudioReceived(header.channel, plain)
+                callbacks.onAudioReceived(header.channel, plain, header.seq, header.senderHash)
             } catch (_: SocketTimeoutException) {
                 // keep checking
             } catch (_: Exception) {

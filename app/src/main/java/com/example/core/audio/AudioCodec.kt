@@ -7,12 +7,17 @@ import android.os.Build
  * Clean codec abstraction so a native libopus JNI backend can be swapped in
  * without changing the network relay or AudioRecord/AudioTrack loop.
  */
-interface AudioCodec {
+enum class AudioCodecMode { ADPCM_V1, OPUS_V2 }
+
+interface AudioCodec : AutoCloseable {
     val label: String
     val sampleRate: Int
     val frameSamples: Int
     fun encode(pcm: ShortArray): ByteArray
     fun decode(encoded: ByteArray): ShortArray
+    fun beginTransmit() {}
+    fun resetDecoder() {}
+    override fun close() {}
 }
 
 object AudioCodecCapability {
@@ -32,7 +37,7 @@ object AudioCodecCapability {
 }
 
 /**
- * Self-contained IMA-ADPCM 4:1 voice codec (16 kHz mono, 20 ms = 320 samples -> 163 bytes).
+ * Self-contained IMA-ADPCM 4:1 voice codec (16 kHz mono, 20 ms = 320 samples -> 165 bytes).
  * Each frame carries its own predictor state so dropped UDP packets never corrupt later frames.
  */
 class ImaAdpcmCodec(

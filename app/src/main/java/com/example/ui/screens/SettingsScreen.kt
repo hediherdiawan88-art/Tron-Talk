@@ -73,6 +73,7 @@ fun SettingsScreen(
     onToggleAutoReconnect: () -> Unit,
     onToggleSimulation: (Boolean) -> Unit,
     onOpenGuide: () -> Unit,
+    onOpenHybrid: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTronPalette.current
@@ -90,6 +91,12 @@ fun SettingsScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            SettingsCard(title = "HYBRID RADIO 2.0") {
+                Text(state.hybrid.status, color = palette.textPrimary)
+                OutlinedButton(onClick = onOpenHybrid, modifier = Modifier.fillMaxWidth().testTag("hybrid_radio_settings")) {
+                    Text("Pengaturan Hybrid, Nearby & PTT fisik")
+                }
+            }
             // Audio Section
             SettingsCard(title = "AUDIO & MIKROFON") {
                 SliderRow(
