@@ -129,20 +129,24 @@ object Protocol {
     fun parseQrPayload(raw: String): QrJoinData? {
         return runCatching {
             val uri = Uri.parse(raw.trim())
-            if (uri.scheme != "trontalk") return null
+            if (raw.length > 2048 || uri.scheme != "trontalk" || uri.authority != "v1") return null
             val ip = uri.getQueryParameter("ip")?.trim().orEmpty()
             val code = uri.getQueryParameter("code")?.trim().orEmpty()
-            if (ip.isBlank() || code.isBlank()) return null
+            if (!SmartInvitePolicy.validAddress(ip) || !SmartInvitePolicy.validRoomCode(code)) return null
+            val cp = uri.getQueryParameter("cp")?.toIntOrNull() ?: HotspotInfo.DEFAULT_CONTROL_PORT
+            val ap = uri.getQueryParameter("ap")?.toIntOrNull() ?: HotspotInfo.DEFAULT_AUDIO_PORT
+            if (cp !in 1..65535 || ap !in 1..65535) return null
+            val ssid = uri.getQueryParameter("ssid").orEmpty()
+            val psk = uri.getQueryParameter("psk").orEmpty()
+            if ((ssid.isNotEmpty() || psk.isNotEmpty()) && !SmartInvitePolicy.validWifi(ssid, psk)) return null
             QrJoinData(
                 hostIp = ip,
-                controlPort = uri.getQueryParameter("cp")?.toIntOrNull()
-                    ?: HotspotInfo.DEFAULT_CONTROL_PORT,
-                audioPort = uri.getQueryParameter("ap")?.toIntOrNull()
-                    ?: HotspotInfo.DEFAULT_AUDIO_PORT,
+                controlPort = cp,
+                audioPort = ap,
                 roomCode = code,
-                roomName = uri.getQueryParameter("name") ?: "TRON-HOST",
-                ssid = uri.getQueryParameter("ssid").orEmpty(),
-                passphrase = uri.getQueryParameter("psk").orEmpty(),
+                roomName = (uri.getQueryParameter("name") ?: "TRON-HOST").take(16),
+                ssid = ssid,
+                passphrase = psk,
             )
         }.getOrNull()
     }

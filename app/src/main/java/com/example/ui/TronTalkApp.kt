@@ -69,6 +69,9 @@ import com.example.domain.AudioOutputMode
 import com.example.ui.components.ChassisBackdrop
 import com.example.ui.components.GuideAndArchitectureDialog
 import com.example.ui.components.HybridRadioDialog
+import com.example.ui.components.NearbyInviteDialog
+import com.example.core.network.Protocol
+import com.example.domain.HotspotInfo
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.screens.ConnectionHubScreen
 import com.example.ui.screens.RadioConsoleScreen
@@ -125,6 +128,7 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showHybrid by remember { mutableStateOf(false) }
+    var showNearby by remember { mutableStateOf(false) }
 
     fun syncPermissions() {
         val hasMic = ContextCompat.checkSelfPermission(
@@ -337,6 +341,8 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                     state = state,
                                     onStartHost = viewModel::startHostMode,
                                     onStartHotspot = viewModel::startHostHotspot,
+                                    onSmartConnect = viewModel::smartConnect,
+                                    onNearbyInvite = { showNearby = true },
                                     onStopAll = viewModel::stopAllConnections,
                                     onScanLan = viewModel::scanLocalHosts,
                                     onOpenQrScanner = { viewModel.showQrScanner(true) },
@@ -390,6 +396,17 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                 }
             }
 
+            if (showNearby) {
+                val info = when {
+                    state.hotspotInfo.active -> state.hotspotInfo
+                    state.voiceRelay.active -> HotspotInfo(active = true, hostIp = state.voiceRelay.downstreamIp,
+                        roomCode = state.voiceRelay.roomCode, ssid = state.voiceRelay.ssid,
+                        passphrase = state.voiceRelay.passphrase, roomName = state.hotspotInfo.roomName)
+                    else -> null
+                }
+                NearbyInviteDialog(roomName = info?.roomName ?: "TRON", invite = info?.let { Protocol.buildQrPayload(it) },
+                    onInvite = viewModel::handleQrScanned, onDismiss = { showNearby = false })
+            }
             if (showHybrid) HybridRadioDialog(state, viewModel, onDismiss = { showHybrid = false })
 
             if (state.showGuideDialog) {

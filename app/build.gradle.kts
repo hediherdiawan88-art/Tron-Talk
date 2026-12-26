@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.trontalk.rtxqvk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 6
-    versionName = "2.0.0-alpha05-lan"
+    versionCode = 7
+    versionName = "2.0.0-alpha06-smart"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -46,7 +46,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      applicationIdSuffix = ".hybridlan"
+      applicationIdSuffix = ".hybridsmart"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       if (file("${rootDir}/debug.keystore").exists()) signingConfig = signingConfigs.getByName("debugConfig")
@@ -70,6 +70,7 @@ android {
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
+    implementation("com.google.android.gms:play-services-nearby:19.5.1")
   implementation(platform(libs.androidx.compose.bom))
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)

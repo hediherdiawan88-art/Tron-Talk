@@ -39,6 +39,8 @@ import com.example.core.network.ConnectedLanNetworks
 import com.example.core.network.HotspotManager
 import com.example.core.network.LocalDiscovery
 import com.example.core.network.Protocol
+import com.example.core.network.SmartWifiJoin
+import com.example.domain.DiscoveredHost
 import com.example.core.network.WalkieClient
 import com.example.core.network.WalkieHostServer
 import com.example.core.network.VoiceRelayBridge
@@ -88,6 +90,8 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     private var relayMonitorJob: Job? = null
     private var relayEpoch = 0
     private val discovery = LocalDiscovery(appContext)
+    private val smartWifi = SmartWifiJoin(appContext)
+    private var smartJoinJob: Job? = null
     private val peerId = UUID.randomUUID().toString()
 
     private val _uiState = MutableStateFlow(
@@ -399,11 +403,13 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         return true
     }
     private fun localNetworkFor(ip: String): Network? {
+        smartWifi.network?.takeIf { smartWifi.hasRoute(it, ip) }?.let { return it }
         val cm = appContext.getSystemService(ConnectivityManager::class.java)
         val address = runCatching { java.net.InetAddress.getByName(ip) }.getOrNull() ?: return null
         val candidates = cm.allNetworks.filter { n ->
             val cap = cm.getNetworkCapabilities(n)
-            cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || cap?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            (cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || cap?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) &&
+                cap?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) != true && cap?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
         }
         return candidates.firstOrNull { n ->
             cm.getLinkProperties(n)?.linkAddresses?.any { la ->
@@ -1017,10 +1023,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     // ---------------------------------------------------------
 
     fun scanLocalHosts() {
+        if (_uiState.value.connectionRole != ConnectionRole.NONE && _uiState.value.connectionState != ConnectionState.HOST_LOST && _uiState.value.connectionState != ConnectionState.ERROR && _uiState.value.connectionState != ConnectionState.DISCONNECTED) return
+        if (!localPermission() || _uiState.value.isScanningLan) return
         _uiState.update { it.copy(isScanningLan = true, discoveredHosts = emptyList()) }
         discovery.startScanning(
             onHostFound = { host ->
-                _uiState.update { state ->
+                if (com.example.core.network.SmartInvitePolicy.validAddress(host.ip) && host.controlPort in 1..65535 && localNetworkFor(host.ip) != null) _uiState.update { state ->
                     val merged = (state.discoveredHosts.filterNot { it.id == host.id } + host)
                         .sortedByDescending { it.lastSeenMs }
                     state.copy(discoveredHosts = merged)
@@ -1032,6 +1040,26 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    /** Prefer a verified running session; otherwise expose only nearby room choices. */
+    fun smartConnect() {
+        if (_uiState.value.connectionState in listOf(ConnectionState.CONNECTED, ConnectionState.HOST_ACTIVE, ConnectionState.CONNECTING)) return
+        val target = trustedRoom
+        if (target == null) {
+            scanLocalHosts()
+            return
+        }
+        if (smartJoinJob?.isActive == true) return
+        smartJoinJob = viewModelScope.launch {
+            val epoch = transportEpoch
+            val endpoint = findTrustedEndpoint(target)
+            if (epoch != transportEpoch) return@launch
+            if (endpoint == null) {
+                reportHybridStatus("Ruang lama belum ditemukan; pilih Wi-Fi yang diundang.")
+                scanLocalHosts()
+            } else connectLocal(endpoint.ip, endpoint.port, endpoint.code, target.rootId)
+        }
+    }
+
     fun handleQrScanned(rawPayload: String) {
         val parsed = Protocol.parseQrPayload(rawPayload)
         if (parsed == null) {
@@ -1039,12 +1067,42 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             return
         }
         _uiState.update { it.copy(showQrScanner = false) }
-        connectToHost(parsed.hostIp, parsed.controlPort, parsed.roomCode)
+        if (!localPermission()) {
+            _uiState.update { it.copy(snackbarEvent = "Izinkan jaringan lokal terlebih dahulu, lalu scan kembali.") }
+            return
+        }
+        if (parsed.ssid.isBlank()) {
+            val net = localNetworkFor(parsed.hostIp)
+            if (net == null) {
+                _uiState.update { it.copy(snackbarEvent = "Sambungkan HP ke Wi-Fi yang sama dengan Host, lalu scan QR ulang.") }
+                return
+            }
+            connectLocal(parsed.hostIp, parsed.controlPort, parsed.roomCode, null, net, keepWifi = net == smartWifi.network, smartOptIn = true)
+            return
+        }
+        // On legacy Android or missing consent: leave user in control of Wi-Fi settings.
+        if (Build.VERSION.SDK_INT < 29) {
+            _uiState.update { it.copy(snackbarEvent = "Android ini membutuhkan pilihan Wi-Fi manual. Sambung hotspot Host lalu masukkan kode ruang.") }
+            return
+        }
+        resetConnections(false)
+        _uiState.update { it.copy(connectionRole = ConnectionRole.CLIENT, connectionState = ConnectionState.CONNECTING,
+            connectionMessage = "Meminta Android menyambung Wi-Fi undangan…") }
+        smartWifi.request(parsed.ssid, parsed.passphrase, parsed.hostIp,
+            onReady = { network ->
+                connectLocal(parsed.hostIp, parsed.controlPort, parsed.roomCode, null, network, keepWifi = true, smartOptIn = true)
+            },
+            onFailure = { message ->
+                _uiState.update { state ->
+                    if (state.connectionState == ConnectionState.CONNECTING) state.copy(connectionState = ConnectionState.ERROR,
+                        connectionMessage = message, snackbarEvent = message) else state.copy(snackbarEvent = message)
+                }
+            })
     }
 
     fun connectToHost(hostIp: String, controlPort: Int, roomCode: String) = connectLocal(hostIp, controlPort, roomCode, null)
 
-    private fun connectLocal(hostIp: String, controlPort: Int, roomCode: String, expectedRoot: String?) {
+    private fun connectLocal(hostIp: String, controlPort: Int, roomCode: String, expectedRoot: String?, explicitNetwork: Network? = null, keepWifi: Boolean = false, smartOptIn: Boolean = false) {
         val cleanIp = hostIp.trim()
         val cleanCode = roomCode.trim().uppercase()
         val octets = cleanIp.split('.')
@@ -1057,9 +1115,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val boundNetwork = localNetworkFor(cleanIp)
+        val boundNetwork = explicitNetwork ?: localNetworkFor(cleanIp)
         if (expectedRoot != null && boundNetwork == null) return
-        resetConnections(expectedRoot != null)
+        resetConnections(expectedRoot != null, keepWifi || expectedRoot != null)
         val epoch = transportEpoch
         val requestedRoom = LocalRoom(cleanIp, controlPort, cleanCode)
         if (expectedRoot == null) {
@@ -1096,6 +1154,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                             hostDisconnectAlert = null,
                             hotspotInfo = it.hotspotInfo.copy(hostIp = hostIp, roomName = roomName, roomCode = cleanCode),
                         )
+                    }
+                    if (smartOptIn && verified != null) viewModelScope.launch {
+                        if (epoch == transportEpoch) setTrustedAuto(true)
                     }
                     lastTransportSwitch = android.os.SystemClock.elapsedRealtime()
                     reportHybridStatus("Lokal terhubung")
@@ -1372,8 +1433,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     fun stopAllConnections() = resetConnections(false)
 
-    private fun resetConnections(keepTrustedAuto: Boolean) {
+    private fun resetConnections(keepTrustedAuto: Boolean, keepWifi: Boolean = keepTrustedAuto) {
         transportEpoch++
+        if (!keepWifi) smartWifi.close()
+        if (!keepTrustedAuto) { smartJoinJob?.cancel(); smartJoinJob = null }
         if (!keepTrustedAuto) disableTrustedAuto("Otomatis nonaktif", forget = true)
         stopVoiceRelayInternal()
         preferLocalJob?.cancel()
@@ -1415,6 +1478,8 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                 activeSpeakerCallSign = null,
                 activeSpeakerIsSim = false,
                 hotspotInfo = HotspotInfo(),
+                isScanningLan = false,
+                discoveredHosts = emptyList(),
                 members = listOf(selfMember(state.settings.callSign, state.currentChannel, isHost = false)),
             )
         }

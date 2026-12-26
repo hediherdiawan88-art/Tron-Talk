@@ -1,6 +1,9 @@
 package com.example.core.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -16,6 +19,7 @@ import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.Inet4Address
 import java.net.SocketTimeoutException
 
 /**
@@ -34,6 +38,7 @@ class LocalDiscovery(private val context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var scanJob: Job? = null
+    @Volatile private var scanGeneration = 0
 
     private val serviceType = "_trontalk._udp."
 
@@ -68,11 +73,24 @@ class LocalDiscovery(private val context: Context) {
         onFinished: () -> Unit,
     ) {
         stopScanning()
+        val generation = scanGeneration
         acquireMulticastLock()
-        startNsdDiscovery(onHostFound)
+        val found: (DiscoveredHost) -> Unit = { host -> if (generation == scanGeneration) onHostFound(host) }
+        startNsdDiscovery(found)
         scanJob = scope.launch {
-            runUdpBroadcastDiscovery(onHostFound)
-            onFinished()
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val networks = runCatching { cm.allNetworks.filter { net ->
+                val cap = cm.getNetworkCapabilities(net)
+                cap != null && (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                    !cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            }.take(3) }.getOrDefault(emptyList())
+            val jobs = networks.map { net -> launch { runUdpBroadcastDiscovery(net, found) } }
+            delay(4000)
+            jobs.forEach { it.cancel() }
+            if (generation == scanGeneration) {
+                stopScanning()
+                onFinished()
+            }
         }
     }
 
@@ -119,16 +137,18 @@ class LocalDiscovery(private val context: Context) {
     }
 
     private suspend fun CoroutineScope.runUdpBroadcastDiscovery(
+        network: Network,
         onHostFound: (DiscoveredHost) -> Unit,
     ) {
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket().apply {
+                network.bindSocket(this)
                 broadcast = true
                 soTimeout = 450
             }
             val payload = Protocol.DISCOVER_REQUEST.toByteArray(Charsets.UTF_8)
-            val targets = buildBroadcastTargets()
+            val targets = buildBroadcastTargets(network)
             val recvBuf = ByteArray(1024)
             val endTime = System.currentTimeMillis() + 3600L
 
@@ -181,21 +201,28 @@ class LocalDiscovery(private val context: Context) {
         }
     }
 
-    private fun buildBroadcastTargets(): List<String> {
+    private fun buildBroadcastTargets(network: Network): List<String> {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val props = cm.getLinkProperties(network) ?: return emptyList()
         val list = mutableListOf("255.255.255.255")
-        Protocol.getLocalIpv4Candidates().forEach { ip ->
-            val lastDot = ip.lastIndexOf('.')
-            if (lastDot > 0) {
-                val subnet = ip.substring(0, lastDot)
-                list.add("$subnet.255")
-                // Directly probe common gateway address of active subnet (.1) without hardcoding any fixed subnet
-                list.add("$subnet.1")
+        props.linkAddresses.forEach { link ->
+            val ip = (link.address as? Inet4Address)?.address ?: return@forEach
+            val bits = link.prefixLength
+            if (bits !in 1..30) return@forEach
+            val broadcast = ip.copyOf()
+            for (bit in bits until 32) {
+                val idx = bit / 8
+                broadcast[idx] = (broadcast[idx].toInt() or (1 shl (7 - bit % 8))).toByte()
             }
+            list.add(InetAddress.getByAddress(broadcast).hostAddress.orEmpty())
         }
-        return list.distinct()
+        props.routes.filter { it.isDefaultRoute }.mapNotNull { (it.gateway as? Inet4Address)?.hostAddress }
+            .filter { SmartInvitePolicy.validAddress(it) }.forEach { list.add(it) }
+        return list.filter { it.isNotBlank() }.distinct()
     }
 
     fun stopScanning() {
+        scanGeneration++
         scanJob?.cancel()
         scanJob = null
         discoveryListener?.let { listener ->

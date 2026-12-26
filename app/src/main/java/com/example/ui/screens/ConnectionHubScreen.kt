@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +69,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.network.Protocol
 import com.example.core.network.QrCodeHelper
+import com.example.domain.DiscoveredHost
 import com.example.domain.ConnectionRole
 import com.example.domain.ConnectionState
 import com.example.domain.HotspotInfo
@@ -88,17 +92,38 @@ fun ConnectionHubScreen(
     onOpenGuide: () -> Unit,
     onOpenHybrid: () -> Unit = {},
     onStartHotspot: (roomName: String, roomCode: String) -> Unit = { _, _ -> },
+    onSmartConnect: () -> Unit = onScanLan,
+    onNearbyInvite: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTronPalette.current
     val clipboard = LocalClipboardManager.current
 
+    var advanced by remember { mutableStateOf(false) }
+    var chosenHost by remember { mutableStateOf<DiscoveredHost?>(null) }
+    var chosenCode by remember { mutableStateOf("") }
+    val canScan = state.permissions.hasNearbyWifiOrLocation &&
+        state.connectionState in listOf(ConnectionState.DISCONNECTED, ConnectionState.HOST_LOST, ConnectionState.ERROR)
+    LaunchedEffect(canScan) { if (canScan) onScanLan() }
     var roomNameInput by remember { mutableStateOf("POSKO-01") }
     var hostRoomCodeInput by remember { mutableStateOf("") }
     var clientIpInput by remember(state.settings.lastHostIp) { mutableStateOf(state.settings.lastHostIp) }
     var clientPortInput by remember { mutableStateOf(HotspotInfo.DEFAULT_CONTROL_PORT.toString()) }
     var clientRoomCodeInput by remember(state.settings.lastRoomCode) { mutableStateOf(state.settings.lastRoomCode) }
 
+    chosenHost?.let { host ->
+        AlertDialog(onDismissRequest = { chosenHost = null }, title = { Text("Gabung ${host.name}") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Untuk pertama kali, scan QR atau Nearby dari Host agar tidak perlu mengetik kode.")
+                OutlinedButton(onClick = { chosenHost = null; onOpenQrScanner() }, modifier = Modifier.fillMaxWidth()) { Text("Scan undangan QR") }
+                OutlinedButton(onClick = { chosenHost = null; onNearbyInvite() }, modifier = Modifier.fillMaxWidth()) { Text("Undangan Nearby") }
+                OutlinedTextField(chosenCode, { chosenCode = it.take(8) }, label = { Text("Atau kode ruang") }, singleLine = true)
+            } },
+            confirmButton = { Button(enabled = chosenCode.isNotBlank(), onClick = {
+                chosenHost = null; onConnectToHost(host.ip, host.controlPort, chosenCode)
+            }) { Text("Konek") } },
+            dismissButton = { TextButton(onClick = { chosenHost = null }) { Text("Batal") } })
+    }
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_mesh_banner)
     } else {
@@ -120,6 +145,16 @@ fun ConnectionHubScreen(
             OutlinedButton(onClick = onOpenHybrid, modifier = Modifier.fillMaxWidth().testTag("hybrid_radio_connect")) {
                 Text("HYBRID RADIO 2.0 · " + state.hybrid.mode.name +
                     (if (state.trustedAuto.enabled) " · AUTO" else "") + (if (state.voiceRelay.active) " · RELAY AKTIF" else ""))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onStartHost(roomNameInput, hostRoomCodeInput) },
+                    enabled = state.connectionState in listOf(ConnectionState.DISCONNECTED, ConnectionState.HOST_LOST, ConnectionState.ERROR),
+                    modifier = Modifier.weight(1f).height(48.dp)) { Text("BUAT RUANG") }
+                Button(onClick = onSmartConnect, enabled = canScan, modifier = Modifier.weight(1f).height(48.dp)
+                    .testTag("smart_connect")) { Text("KONEK") }
+            }
+            TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (advanced) "Sembunyikan teknis" else "Pengaturan koneksi lanjutan")
             }
             // Hero Banner Card with generated wireless HT illustration
             Surface(
@@ -312,6 +347,7 @@ fun ConnectionHubScreen(
                             clipboard.setText(AnnotatedString(info.roomCode))
                         }
 
+                        OutlinedButton(onClick = onNearbyInvite, modifier = Modifier.fillMaxWidth()) { Text("Bagikan undangan Nearby") }
                         if (qrBitmap != null && info.hostIp.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Column(
@@ -353,6 +389,7 @@ fun ConnectionHubScreen(
                             Text(stringResource(R.string.action_host_stop), fontWeight = FontWeight.Bold)
                         }
                     } else {
+                        if (advanced) {
                         OutlinedTextField(
                             value = roomNameInput,
                             onValueChange = { roomNameInput = it.take(16) },
@@ -379,6 +416,7 @@ fun ConnectionHubScreen(
                                 color = palette.textMuted,
                             )
                         }
+                        }
                         Button(
                             onClick = { onStartHost(roomNameInput, hostRoomCodeInput) },
                             enabled = state.connectionState != ConnectionState.STARTING_HOST,
@@ -391,7 +429,7 @@ fun ConnectionHubScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(if (state.localIpCandidates.isNotEmpty()) "Mulai Host Wi-Fi / LAN" else "Mulai Host otomatis", fontWeight = FontWeight.Bold)
                         }
-                        OutlinedButton(
+                        if (advanced) OutlinedButton(
                             onClick = { onStartHotspot(roomNameInput, hostRoomCodeInput) },
                             enabled = state.connectionState != ConnectionState.STARTING_HOST,
                             modifier = Modifier.fillMaxWidth().height(44.dp).testTag("start_hotspot_button"),
@@ -421,7 +459,7 @@ fun ConnectionHubScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "MODE CLIENT / GABUNG",
+                            text = "ROOM RADAR · RUANG SEKITAR",
                             fontFamily = DisplayFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
@@ -461,10 +499,12 @@ fun ConnectionHubScreen(
                         ) {
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_scan_qr), fontSize = 12.sp)
+                            Text("Smart QR + Auto", fontSize = 12.sp)
                         }
                     }
 
+                    Text("Pilih ruang atau terima undangan QR/Nearby untuk koneksi otomatis.")
+                    OutlinedButton(onClick = onNearbyInvite, modifier = Modifier.fillMaxWidth()) { Text(if (state.voiceRelay.active) "Bagikan undangan relay Nearby" else "Nearby Connect") }
                     if (state.discoveredHosts.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -476,8 +516,8 @@ fun ConnectionHubScreen(
                             state.discoveredHosts.forEach { host ->
                                 Surface(
                                     onClick = {
-                                        clientIpInput = host.ip
-                                        clientPortInput = host.controlPort.toString()
+                                        if (state.trustedAuto.verified && state.hotspotInfo.hostIp == host.ip) onSmartConnect()
+                                        else { chosenCode = ""; chosenHost = host }
                                     },
                                     shape = RoundedCornerShape(10.dp),
                                     color = palette.chassisRaised,
@@ -497,7 +537,7 @@ fun ConnectionHubScreen(
                                                 color = palette.textPrimary,
                                             )
                                             Text(
-                                                text = "${host.ip}:${host.controlPort} • ${host.source}",
+                                                text = if (advanced) "${host.ip}:${host.controlPort} • ${host.source}" else "Jaringan lokal · ketuk untuk gabung",
                                                 fontFamily = LcdMonoFontFamily,
                                                 fontSize = 10.sp,
                                                 color = palette.textMuted,
@@ -516,6 +556,7 @@ fun ConnectionHubScreen(
                         }
                     }
 
+                    if (advanced) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = clientIpInput,
@@ -549,6 +590,7 @@ fun ConnectionHubScreen(
                             .testTag("client_room_code_input"),
                     )
 
+                    }
                     if (state.connectionRole == ConnectionRole.CLIENT &&
                         (state.connectionState == ConnectionState.CONNECTED || state.connectionState == ConnectionState.CONNECTING)
                     ) {
@@ -562,7 +604,7 @@ fun ConnectionHubScreen(
                         ) {
                             Text(stringResource(R.string.action_disconnect), fontWeight = FontWeight.Bold)
                         }
-                    } else {
+                    } else if (advanced) {
                         Button(
                             onClick = {
                                 val port = clientPortInput.toIntOrNull() ?: HotspotInfo.DEFAULT_CONTROL_PORT
