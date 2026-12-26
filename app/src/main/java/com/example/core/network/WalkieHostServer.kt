@@ -2,6 +2,9 @@ package com.example.core.network
 
 import com.example.core.crypto.RoomCrypto
 import com.example.domain.HotspotInfo
+import com.example.core.location.ApproximatePoint
+import com.example.core.location.LocationWire
+import com.example.core.location.LocationUpdate
 import com.example.domain.LocalChatMessage
 import com.example.domain.PeerMember
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +52,7 @@ class WalkieHostServer(
         fun onAudioReceived(channel: Int, senderCallSign: String, encodedAudio: ByteArray, seq: Int, senderHash: Int)
         fun onCallAlertReceived(channel: Int, fromCallSign: String)
         fun onChatReceived(message: LocalChatMessage)
+        fun onMemberLocation(update: LocationUpdate) {}
         fun onServerError(message: String)
     }
 
@@ -62,6 +66,8 @@ class WalkieHostServer(
         val udpAddress: InetAddress,
         val udpPort: Int,
         @Volatile var lastSeenMs: Long = System.currentTimeMillis(),
+        @Volatile var lastLocationTs: Long = 0,
+        @Volatile var lastLocationAt: Long = 0,
     )
 
     private data class FloorLease(
@@ -156,6 +162,13 @@ class WalkieHostServer(
             .put("channel", channel)
             .put("callSign", hostCallSign)
         broadcastToChannel(channel, msg)
+    }
+
+    fun sendHostLocation(channel: Int, point: ApproximatePoint?, timestampMs: Long) {
+        if (!running || channel != hostChannel) return
+        val ciphertext = LocationWire.encrypt(roomKey, hostPeerId, channel, point, timestampMs) ?: return
+        broadcastToChannel(channel, JSONObject().put("type", LocationWire.KIND).put("senderId", hostPeerId)
+            .put("callSign", hostCallSign).put("channel", channel).put("ciphertext", ciphertext))
     }
 
     fun sendHostChat(channel: Int, text: String) {
@@ -401,6 +414,23 @@ class WalkieHostServer(
                         broadcastToChannel(ch, alert, excludeId = newSession.id)
                         if (ch == hostChannel) {
                             callbacks.onCallAlertReceived(ch, newSession.callSign)
+                        }
+                    }
+
+                    LocationWire.KIND -> {
+                        val ch = msg.optInt("channel", 0)
+                        if (ch == newSession.channel) {
+                            val ciphertext = msg.optString("ciphertext")
+                            val now = System.currentTimeMillis()
+                            val update = LocationWire.decrypt(roomKey, newSession.id, newSession.callSign, ch, ciphertext, now)
+                            if (update != null && update.sentAt > newSession.lastLocationTs &&
+                                (update.point == null || now - newSession.lastLocationAt >= 1000L)) {
+                                newSession.lastLocationTs = update.sentAt
+                                newSession.lastLocationAt = now
+                                broadcastToChannel(ch, JSONObject().put("type", LocationWire.KIND).put("senderId", newSession.id)
+                                    .put("callSign", newSession.callSign).put("channel", ch).put("ciphertext", ciphertext), excludeId = newSession.id)
+                                if (ch == hostChannel) callbacks.onMemberLocation(update)
+                            }
                         }
                     }
 

@@ -4,11 +4,9 @@ import android.app.Application
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Network
-import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import com.example.core.hybrid.HybridMode
 import com.example.core.hybrid.HybridPolicy
@@ -35,6 +33,9 @@ import com.example.core.audio.AudioCodecCapability
 import com.example.core.audio.PttAudioEngine
 import com.example.core.audio.RadioToneSynthesizer
 import com.example.core.crypto.RoomCrypto
+import com.example.core.location.MemberMapsController
+import com.example.core.location.MemberMapRoom
+import com.example.core.location.LocationUpdate
 import com.example.core.network.ConnectedLanNetworks
 import com.example.core.network.HotspotManager
 import com.example.core.network.LocalDiscovery
@@ -114,6 +115,20 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     @Volatile private var trustedRoom: TrustedLocalSession? = null
     private var trustedAutoJob: Job? = null
     private var appVisible = false
+    val memberMaps by lazy { MemberMapsController(appContext, viewModelScope, peerId,
+        room = {
+            val s = _uiState.value
+            MemberMapRoom(s.currentChannel, s.settings.callSign, s.members.filter { it.channel == s.currentChannel }.map { it.id }.toSet(),
+                s.connectionRole in listOf(ConnectionRole.HOST, ConnectionRole.CLIENT, ConnectionRole.ONLINE) &&
+                    s.connectionState in listOf(ConnectionState.CONNECTED, ConnectionState.HOST_ACTIVE), appVisible)
+        }, send = { ch, point, ts ->
+            when (_uiState.value.connectionRole) {
+                ConnectionRole.HOST -> hostServer?.sendHostLocation(ch, point, ts)
+                ConnectionRole.CLIENT -> walkieClient?.sendLocation(ch, point, ts)
+                ConnectionRole.ONLINE -> onlineClient?.sendLocation(ch, point, ts)
+                else -> Unit
+            }
+        }) }
     private var autoRelayAttempts = 0
     private var nextRelayAttempt = 0L
     private var relayStableSince = 0L
@@ -281,8 +296,6 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private var locationSignal: CancellationSignal? = null
-    private var locationEpoch = 0
     private var pendingPttTimeout: Job? = null
     private var txLimitJob: Job? = null
 
@@ -612,10 +625,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             }
             override fun onConnecting(message: String) {
                 if (epoch != transportEpoch) return
+                if (_uiState.value.connectionState == ConnectionState.CONNECTED) viewModelScope.launch { if (epoch == transportEpoch) memberMaps.stopAndClear() }
                 _uiState.update { it.copy(connectionRole = ConnectionRole.ONLINE, connectionState = ConnectionState.CONNECTING, connectionMessage = message, signalBars = 0) }
             }
             override fun onDisconnected(reason: String, hostShutdown: Boolean) {
                 if (epoch != transportEpoch) return
+                viewModelScope.launch { if (epoch == transportEpoch) memberMaps.stopAndClear() }
                 pttHeld = false; stopTransmitImmediate(); audioEngine.resetPlayback()
                 _uiState.update { it.copy(connectionState = ConnectionState.HOST_LOST, connectionMessage = reason,
                     signalBars = 0, radioState = RadioTxState.STANDBY, activeSpeakerCallSign = null) }
@@ -664,54 +679,13 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             override fun onCallAlertReceived(channel: Int, fromCallSign: String) {
                 if (epoch == transportEpoch && channel == _uiState.value.currentChannel) triggerIncomingCallAlert(fromCallSign, false)
             }
+            override fun onMemberLocation(update: LocationUpdate) { if (epoch == transportEpoch) memberMaps.receive(update) }
+
             override fun onChatReceived(message: LocalChatMessage) { if (epoch == transportEpoch) appendMessage(message) }
         })
         onlineClient = c
         c.connect(target.endpoint, target.room, target.invite, _uiState.value.settings.callSign,
             _uiState.value.currentChannel, _uiState.value.settings.autoReconnect, target.codec)
-    }
-
-    // Location is opt-in, one shot, approximate only, never published until user presses Share.
-    fun previewLocation() {
-        clearLocation()
-        val epoch = ++locationEpoch
-        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            reportHybridStatus("Izin lokasi perkiraan diperlukan."); return
-        }
-        val manager = appContext.getSystemService(LocationManager::class.java)
-        fun storeLocation(loc: android.location.Location?) {
-            if (epoch != locationEpoch) return
-            val age = if (loc == null) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos
-            if (loc == null || age < 0 || age > 120_000_000_000L) {
-                reportHybridStatus("Lokasi segar tidak tersedia; tidak ada data yang dibagikan."); return
-            }
-            val text = String.format(Locale.US, "%.2f, %.2f", loc.latitude, loc.longitude)
-            hybridUpdate { it.copy(locationText = text, status = "Pratinjau lokasi perkiraan; belum dibagikan") }
-        }
-        val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-            .firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
-        if (provider == null) { reportHybridStatus("Aktifkan layanan lokasi untuk pratinjau."); return }
-        try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                val signal = CancellationSignal(); locationSignal = signal
-                manager.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(appContext)) { storeLocation(it) }
-                viewModelScope.launch { delay(15000); if (locationEpoch == epoch && _uiState.value.hybrid.locationText == null) {
-                    clearLocation(); reportHybridStatus("Waktu pencarian lokasi habis.")
-                } }
-            } else storeLocation(manager.getLastKnownLocation(provider))
-        } catch (_: Exception) { reportHybridStatus("Lokasi tidak dapat dibaca.") }
-    }
-    fun clearLocation() { locationEpoch++; locationSignal?.cancel(); locationSignal = null; hybridUpdate { it.copy(locationText = null) } }
-    fun sharePreviewLocation() {
-        val st = _uiState.value
-        val loc = st.hybrid.locationText ?: return
-        if (st.connectionRole !in listOf(ConnectionRole.HOST, ConnectionRole.CLIENT, ConnectionRole.ONLINE) ||
-            st.connectionState !in listOf(ConnectionState.CONNECTED, ConnectionState.HOST_ACTIVE)) {
-            reportHybridStatus("Hubungkan ruangan nyata sebelum berbagi lokasi."); return
-        }
-        sendLocalMessage("[LOKASI PERKIRAAN] $loc")
-        clearLocation()
-        reportHybridStatus("Lokasi dikirim sebagai pesan channel; bukan pelacakan terus-menerus.")
     }
 
     private var simJob: Job? = null
@@ -776,6 +750,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     fun setChannel(channel: Int) {
         val clamped = ((channel - 1 + 16) % 16) + 1
         if (clamped == _uiState.value.currentChannel) return
+        memberMaps.stopAndClear()
         if (pttHeld) releasePtt()
         audioEngine.resetPlayback()
 
@@ -976,6 +951,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
 
+                    override fun onMemberLocation(update: LocationUpdate) { if (epoch == transportEpoch) memberMaps.receive(update) }
+
+
                     override fun onChatReceived(message: LocalChatMessage) {
                         if (epoch != transportEpoch) return
                         appendMessage(message)
@@ -1165,6 +1143,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
                 override fun onConnecting(message: String) {
                     if (epoch != transportEpoch) return
+                if (_uiState.value.connectionState == ConnectionState.CONNECTED) viewModelScope.launch { if (epoch == transportEpoch) memberMaps.stopAndClear() }
                     verifiedForJoin = null
                     _uiState.update {
                         it.copy(
@@ -1177,6 +1156,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
                 override fun onDisconnected(reason: String, hostShutdown: Boolean) {
                     if (epoch != transportEpoch) return
+                viewModelScope.launch { if (epoch == transportEpoch) memberMaps.stopAndClear() }
                     viewModelScope.launch {
                         if (epoch == transportEpoch && (_uiState.value.voiceRelay.active || _uiState.value.voiceRelay.starting)) {
                             stopVoiceRelayInternal("Relay dihentikan: Host upstream terputus.")
@@ -1286,6 +1266,9 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                         triggerIncomingCallAlert(fromCallSign, isSim = false)
                     }
                 }
+
+                override fun onMemberLocation(update: LocationUpdate) { if (epoch == transportEpoch) memberMaps.receive(update) }
+
 
                 override fun onChatReceived(message: LocalChatMessage) {
                     if (epoch != transportEpoch) return
@@ -1434,6 +1417,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     fun stopAllConnections() = resetConnections(false)
 
     private fun resetConnections(keepTrustedAuto: Boolean, keepWifi: Boolean = keepTrustedAuto) {
+        memberMaps.stopAndClear()
         transportEpoch++
         if (!keepWifi) smartWifi.close()
         if (!keepTrustedAuto) { smartJoinJob?.cancel(); smartJoinJob = null }
@@ -1452,7 +1436,6 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         stopTransmitImmediate()
         audioEngine.resetPlayback()
         audioEngine.selectCodec(AudioCodecMode.ADPCM_V1)
-        clearLocation()
         simJob?.cancel()
         simJob = null
         simBusyOverrideJob?.cancel()
@@ -1756,9 +1739,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onAppResumed() { appVisible = true }
+    fun onAppResumed() { appVisible = true; memberMaps.open() }
 
     fun onAppPaused() {
+        memberMaps.stopAndClear()
         appVisible = false
         // Safety requirement: always stop microphone when app leaves foreground
         if (pttHeld) releasePtt()
@@ -1766,9 +1750,10 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
-        super.onCleared()
         stopAllConnections()
+        memberMaps.close()
         audioEngine.release()
+        super.onCleared()
     }
 
     fun currentChannelInfo(): ChannelInfo = ChannelInfo.byNumber(_uiState.value.currentChannel)

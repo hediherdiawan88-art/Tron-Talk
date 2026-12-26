@@ -69,6 +69,7 @@ import com.example.domain.AudioOutputMode
 import com.example.ui.components.ChassisBackdrop
 import com.example.ui.components.GuideAndArchitectureDialog
 import com.example.ui.components.HybridRadioDialog
+import com.example.ui.components.MemberMapDialog
 import com.example.ui.components.NearbyInviteDialog
 import com.example.core.network.Protocol
 import com.example.domain.HotspotInfo
@@ -128,6 +129,7 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showHybrid by remember { mutableStateOf(false) }
+    var showMap by remember { mutableStateOf(false) }
     var showNearby by remember { mutableStateOf(false) }
 
     fun syncPermissions() {
@@ -371,6 +373,7 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                     onSelectChannel = viewModel::setChannel,
                                     onOpenCallSignDialog = { viewModel.showCallSignDialog(true) },
                                     onSendMessage = viewModel::sendLocalMessage,
+                                    onOpenMap = { showMap = true },
                                 )
 
                                 AppTab.SETTINGS -> SettingsScreen(
@@ -407,7 +410,8 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                 NearbyInviteDialog(roomName = info?.roomName ?: "TRON", invite = info?.let { Protocol.buildQrPayload(it) },
                     onInvite = viewModel::handleQrScanned, onDismiss = { showNearby = false })
             }
-            if (showHybrid) HybridRadioDialog(state, viewModel, onDismiss = { showHybrid = false })
+            if (showHybrid) HybridRadioDialog(state, viewModel, onDismiss = { showHybrid = false }, onOpenMap = { showHybrid = false; showMap = true })
+            if (showMap) MemberMapDialog(viewModel.memberMaps, onDismiss = { showMap = false })
 
             if (state.showGuideDialog) {
                 GuideAndArchitectureDialog(onDismiss = { viewModel.showGuideDialog(false) })

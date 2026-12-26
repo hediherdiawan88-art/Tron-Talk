@@ -81,6 +81,13 @@ jobs:
           assert int(suite.get("tests", "0")) == 4
           assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
           print("SmartInvitePolicyTest:", suite.get("tests"), "tests passed")
+          for class_name, expected in [('MemberLocationWireTest', 4), ('MemberLocationTransportTest', 1)]:
+              reports = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*" + class_name + ".xml"))
+              assert len(reports) == 1, class_name + " missing"
+              suite = ET.parse(reports[0]).getroot()
+              assert int(suite.get("tests", "0")) >= expected
+              assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
+              print(class_name + ":", suite.get("tests"), "tests passed")
           PY
       - name: Verify package and signature before upload
         shell: bash

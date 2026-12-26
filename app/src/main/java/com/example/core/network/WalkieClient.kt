@@ -3,6 +3,9 @@ package com.example.core.network
 import android.net.Network
 import com.example.core.crypto.RoomCrypto
 import com.example.domain.HotspotInfo
+import com.example.core.location.ApproximatePoint
+import com.example.core.location.LocationWire
+import com.example.core.location.LocationUpdate
 import com.example.domain.LocalChatMessage
 import com.example.domain.PeerMember
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +54,7 @@ class WalkieClient(
         fun onAudioReceived(channel: Int, encodedAudio: ByteArray, seq: Int, senderHash: Int)
         fun onCallAlertReceived(channel: Int, fromCallSign: String)
         fun onChatReceived(message: LocalChatMessage)
+        fun onMemberLocation(update: LocationUpdate) {}
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -253,6 +257,14 @@ class WalkieClient(
                         )
                     }
 
+                    LocationWire.KIND -> {
+                        val ch = msg.optInt("channel", 0)
+                        if (ch == currentChannel) roomKey?.let { secret ->
+                            LocationWire.decrypt(secret, msg.optString("senderId"), msg.optString("callSign", "UNIT"), ch,
+                                msg.optString("ciphertext"))?.let(callbacks::onMemberLocation)
+                        }
+                    }
+
                     "CHAT_MSG" -> {
                         callbacks.onChatReceived(
                             LocalChatMessage(
@@ -387,6 +399,15 @@ class WalkieClient(
                 )
             }
         }
+    }
+
+    fun sendLocation(channel: Int, point: ApproximatePoint?, timestampMs: Long) {
+        if (channel != currentChannel) return
+        val out = output ?: return
+        val secret = roomKey ?: return
+        val ciphertext = LocationWire.encrypt(secret, peerId, channel, point, timestampMs) ?: return
+        scope.launch { runCatching { Protocol.writeJsonFrame(out,
+            JSONObject().put("type", LocationWire.KIND).put("channel", channel).put("ciphertext", ciphertext)) } }
     }
 
     fun sendChat(channel: Int, text: String) {

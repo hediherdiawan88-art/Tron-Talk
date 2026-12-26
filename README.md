@@ -84,3 +84,7 @@ Versi alpha mencakup Host/Client offline, Wi-Fi Direct, relay suara terarah anta
 ## Connect & Forget research
 
 See [the seven-repository reference audit](docs/REFERENCE_AUDIT.md) for design decisions, licensing and limitations. For pairing, reconnect, automatic relay and three-device test steps see [Hybrid 2.0](docs/HYBRID_2_0.md#alpha04-connect--forget-uji).
+
+## Smart Connect and member radar (Alpha06)
+
+See [Smart Connect](docs/HYBRID_2_0.md) for QR/Nearby invitation pairing, and [member maps](docs/MEMBER_MAPS.md) for optional encrypted approximate location and offline relative radar. Neither feature requires a paid map service. Device permission and real multi-phone compatibility must be tested.

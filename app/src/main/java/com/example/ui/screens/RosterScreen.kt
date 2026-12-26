@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ fun RosterScreen(
     onOpenCallSignDialog: () -> Unit,
     onSendMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenMap: () -> Unit = {},
 ) {
     val palette = LocalTronPalette.current
     var draft by remember { mutableStateOf("") }
@@ -87,6 +89,9 @@ fun RosterScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            OutlinedButton(onClick = onOpenMap, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("member_maps_button")) {
+                Text("PETA ANGGOTA · RADAR LOKASI", fontWeight = FontWeight.Bold)
+            }
             // Self call sign header card
             Surface(
                 shape = RoundedCornerShape(16.dp),

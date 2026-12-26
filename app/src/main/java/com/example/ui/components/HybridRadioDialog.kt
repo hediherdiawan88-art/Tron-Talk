@@ -1,9 +1,7 @@
 package com.example.ui.components
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +23,7 @@ import com.example.domain.ConnectionState
 import com.example.viewmodel.TronTalkViewModel
 
 @Composable
-fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: () -> Unit) {
+fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: () -> Unit, onOpenMap: () -> Unit = {}) {
     val context = LocalContext.current
     var mode by remember { mutableStateOf(state.hybrid.mode) }
     var endpoint by remember { mutableStateOf("") }
@@ -47,7 +45,7 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
             override fun onStatus(transport: NearbyDiscovery.Transport, status: String) { scanStatus = status }
         })
     }
-    DisposableEffect(discovery) { onDispose { discovery.close(); vm.clearLocation() } }
+    DisposableEffect(discovery) { onDispose { discovery.close() } }
     val nearPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         caps = NearbyDiscovery.capabilities(context)
         if (discovery.missingPermissions(selected).isEmpty() &&
@@ -66,9 +64,6 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
     }
     val backgroundPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.setBackgroundEnabled(true)
-    }
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) vm.previewLocation() else vm.reportHybridStatus("Izin lokasi tidak diberikan.")
     }
     val lanPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (Build.VERSION.SDK_INT < 37 || ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED) {
@@ -233,21 +228,9 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
                 }
                 Text("PTT fisik dilepas saat layar kehilangan fokus. Android membatasi tombol volume ketika aplikasi di latar.", style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
-                Text("LOKASI OPSIONAL", style = MaterialTheme.typography.titleMedium)
-                Text("Lokasi perkiraan satu kali, tanpa pelacakan terus-menerus. Tekan bagikan hanya jika ingin terlihat anggota channel.")
-                OutlinedButton(onClick = {
-                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) vm.previewLocation()
-                    else locationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }, modifier = Modifier.fillMaxWidth()) { Text("Pratinjau lokasi saya") }
-                state.hybrid.locationText?.let { loc ->
-                    Text("Perkiraan: $loc")
-                    OutlinedButton(onClick = vm::sharePreviewLocation, modifier = Modifier.fillMaxWidth()) { Text("Bagikan lokasi ke channel") }
-                    OutlinedButton(onClick = {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + loc.replace(" ", "") + "?q=" + Uri.encode(loc)))) }
-                            .onFailure { vm.reportHybridStatus("Aplikasi peta tidak tersedia") }
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Buka pratinjau di aplikasi peta") }
-                    TextButton(onClick = vm::clearLocation) { Text("Hapus pratinjau") }
-                }
+                Text("PETA ANGGOTA", style = MaterialTheme.typography.titleMedium)
+                Text("Radar lokasi perkiraan hanya untuk anggota channel yang sama; berbagi tetap atas izin masing-masing.")
+                OutlinedButton(onClick = onOpenMap, modifier = Modifier.fillMaxWidth()) { Text("Buka peta anggota") }
                 Text("Pengujian hardware, lokasi dan komunikasi antarperangkat masih diperlukan.", style = MaterialTheme.typography.bodySmall)
             }
         },

@@ -3,6 +3,8 @@ package com.example.core.hybrid.online
 import com.example.core.crypto.RoomCrypto
 import com.example.core.network.Protocol
 import com.example.core.network.WalkieClient
+import com.example.core.location.ApproximatePoint
+import com.example.core.location.LocationWire
 import com.example.domain.LocalChatMessage
 import com.example.domain.PeerMember
 import kotlinx.coroutines.*
@@ -137,6 +139,10 @@ class InternetRelayClient(private val peerId: String, private val callbacks: Wal
                     }
                     "CALL_ALERT" -> if (joined && m.optInt("channel") == currentChannel)
                         callbacks.onCallAlertReceived(currentChannel, m.optString("callSign", "UNIT"))
+                    LocationWire.KIND -> if (joined && m.optInt("channel") == currentChannel) {
+                        key?.let { LocationWire.decrypt(it, m.optString("senderId"), m.optString("callSign", "UNIT"), currentChannel,
+                            m.optString("ciphertext"))?.let(callbacks::onMemberLocation) }
+                    }
                     "CHAT_MSG" -> if (joined && m.optInt("channel") == currentChannel)
                         callbacks.onChatReceived(LocalChatMessage(
                             id = m.optString("id"), senderId = m.optString("senderId"),
@@ -219,6 +225,12 @@ class InternetRelayClient(private val peerId: String, private val callbacks: Wal
         if (!ws.send(Protocol.encodeAudioPacket(channel, packetSeq, hash, encrypted).toByteString())) ws.cancel()
     }
     fun sendCallAlert(channel: Int) { if (channel == currentChannel) send(JSONObject().put("type", "CALL_ALERT").put("channel", channel)) }
+    fun sendLocation(channel: Int, point: ApproximatePoint?, timestampMs: Long) {
+        if (!joined || channel != currentChannel) return
+        val secret = key ?: return
+        val ciphertext = LocationWire.encrypt(secret, peerId, channel, point, timestampMs) ?: return
+        send(JSONObject().put("type", LocationWire.KIND).put("channel", channel).put("ciphertext", ciphertext))
+    }
     fun sendChat(channel: Int, text: String) {
         if (channel != currentChannel || text.isBlank()) return
         send(JSONObject().put("type", "CHAT_MSG").put("channel", channel).put("id", UUID.randomUUID().toString()).put("text", text.take(256)))
