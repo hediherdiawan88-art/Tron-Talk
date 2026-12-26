@@ -40,7 +40,7 @@ class HotspotManager(private val context: Context) {
     }.getOrDefault(emptySet())
 
     fun manualHotspot(): HotspotResult {
-        val address = LocalAddressSelector.hotspot(Protocol.interfaceAddresses(), emptySet(), networkInterfaces(true), true)
+        val address = LocalAddressSelector.hotspot(Protocol.interfaceAddresses(), emptySet(), networkInterfaces(true), true, ConnectedLanNetworks.unsafeIps(context))
         return HotspotResult(success = address != null, hostIp = address?.ip.orEmpty(),
             fallbackNote = if (address == null) "Alamat hotspot belum terdeteksi. Nyalakan hotspot manual, atau gunakan Host pada Wi-Fi sekarang." else "Hotspot manual aktif; anggota masuk ke SSID hotspot HP ini.")
     }
@@ -57,6 +57,7 @@ class HotspotManager(private val context: Context) {
         }
         val before = Protocol.interfaceAddresses().toSet()
         val upstream = networkInterfaces(true)
+        val upstreamIps = ConnectedLanNetworks.ips(context).toSet()
         var delivered = false
         val callback = object : WifiManager.LocalOnlyHotspotCallback() {
             override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
@@ -66,7 +67,8 @@ class HotspotManager(private val context: Context) {
                 fun poll(attempt: Int) {
                     if (epoch != generation || reservation !== res) return
                     val address = LocalAddressSelector.hotspot(
-                        Protocol.interfaceAddresses(), before, upstream.intersect(networkInterfaces(true)) + networkInterfaces(false), false)
+                        Protocol.interfaceAddresses(), before, upstream.intersect(networkInterfaces(true)) + networkInterfaces(false), false,
+                        ConnectedLanNetworks.unsafeIps(context) + upstreamIps.intersect(ConnectedLanNetworks.ips(context).toSet()))
                     if (address != null) {
                         delivered = true
                         onStarted(HotspotResult(true, true, ssid, pass, address.ip))

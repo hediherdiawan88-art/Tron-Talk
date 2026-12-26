@@ -127,6 +127,7 @@ data class HotspotInfo(
     val roomCode: String = "",
     val roomName: String = "POSKO-01",
     val fallbackNote: String? = null,
+    val existingLan: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_CONTROL_PORT = 45678

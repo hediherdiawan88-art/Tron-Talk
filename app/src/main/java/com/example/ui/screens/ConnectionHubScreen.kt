@@ -87,6 +87,7 @@ fun ConnectionHubScreen(
     onToggleSimulation: (Boolean) -> Unit,
     onOpenGuide: () -> Unit,
     onOpenHybrid: () -> Unit = {},
+    onStartHotspot: (roomName: String, roomCode: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalTronPalette.current
@@ -266,7 +267,9 @@ fun ConnectionHubScreen(
                         val qrBitmap = remember(qrPayload) { QrCodeHelper.generateQrBitmap(qrPayload, 420) }
 
                         Text(
-                            text = if (info.isLocalOnlyHotspot) {
+                            text = if (info.existingLan) {
+                                "HOST WI-FI / LAN AKTIF · tanpa hotspot baru"
+                            } else if (info.isLocalOnlyHotspot) {
                                 "LocalOnlyHotspot aktif (tanpa internet)."
                             } else {
                                 "Mode Host / Hotspot Manual aktif."
@@ -302,7 +305,7 @@ fun ConnectionHubScreen(
                                 clipboard.setText(AnnotatedString(info.passphrase))
                             }
                         }
-                        InfoCopyRow("IP HOST (DINAMIS)", info.hostIp.ifBlank { "Nyalakan hotspot dulu" }) {
+                        InfoCopyRow(if (info.existingLan) "IP HOST WI-FI / LAN" else "IP HOST HOTSPOT", info.hostIp.ifBlank { "Nyalakan hotspot dulu" }) {
                             if (info.hostIp.isNotBlank()) clipboard.setText(AnnotatedString(info.hostIp))
                         }
                         InfoCopyRow("KODE RUANGAN", info.roomCode) {
@@ -370,7 +373,7 @@ fun ConnectionHubScreen(
                         )
                         if (state.localIpCandidates.isNotEmpty()) {
                             Text(
-                                text = "IP Lokal Terdeteksi: ${state.localIpCandidates.joinToString(", ")}",
+                                text = "IP Wi-Fi/LAN terdeteksi: ${state.localIpCandidates.joinToString(", ")}",
                                 fontFamily = LcdMonoFontFamily,
                                 fontSize = 10.sp,
                                 color = palette.textMuted,
@@ -386,7 +389,14 @@ fun ConnectionHubScreen(
                         ) {
                             Icon(Icons.Rounded.Wifi, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.action_host_start), fontWeight = FontWeight.Bold)
+                            Text(if (state.localIpCandidates.isNotEmpty()) "Mulai Host Wi-Fi / LAN" else "Mulai Host otomatis", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = { onStartHotspot(roomNameInput, hostRoomCodeInput) },
+                            enabled = state.connectionState != ConnectionState.STARTING_HOST,
+                            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("start_hotspot_button"),
+                        ) {
+                            Text("Buat hotspot baru (opsional)")
                         }
                     }
                 }

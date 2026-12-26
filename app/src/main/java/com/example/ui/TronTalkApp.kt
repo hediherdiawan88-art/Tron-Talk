@@ -336,6 +336,7 @@ fun TronTalkApp(viewModel: TronTalkViewModel) {
                                 AppTab.CONNECT -> ConnectionHubScreen(
                                     state = state,
                                     onStartHost = viewModel::startHostMode,
+                                    onStartHotspot = viewModel::startHostHotspot,
                                     onStopAll = viewModel::stopAllConnections,
                                     onScanLan = viewModel::scanLocalHosts,
                                     onOpenQrScanner = { viewModel.showQrScanner(true) },

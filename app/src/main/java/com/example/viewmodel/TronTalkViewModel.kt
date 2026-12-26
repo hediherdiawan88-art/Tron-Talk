@@ -35,6 +35,7 @@ import com.example.core.audio.AudioCodecCapability
 import com.example.core.audio.PttAudioEngine
 import com.example.core.audio.RadioToneSynthesizer
 import com.example.core.crypto.RoomCrypto
+import com.example.core.network.ConnectedLanNetworks
 import com.example.core.network.HotspotManager
 import com.example.core.network.LocalDiscovery
 import com.example.core.network.Protocol
@@ -92,7 +93,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(
         TronTalkUiState(
             opusHardwareAvailable = AudioCodecCapability.hasPlatformOpusCodec(),
-            localIpCandidates = Protocol.getLocalIpv4Candidates(),
+            localIpCandidates = ConnectedLanNetworks.ips(appContext),
         ),
     )
     val uiState: StateFlow<TronTalkUiState> = _uiState.asStateFlow()
@@ -762,7 +763,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshLocalIps() {
-        val candidates = Protocol.getLocalIpv4Candidates()
+        val candidates = ConnectedLanNetworks.ips(appContext)
         _uiState.update { state -> state.copy(localIpCandidates = candidates) }
     }
 
@@ -851,7 +852,18 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     // HOST MODE (LocalOnlyHotspot + Manual Hotspot Fallback)
     // ---------------------------------------------------------
 
-    fun startHostMode(roomNameInput: String, customRoomCode: String) = startHostInternal(roomNameInput, customRoomCode, true)
+    fun startHostMode(roomNameInput: String, customRoomCode: String) {
+        val lan = ConnectedLanNetworks.ips(appContext).firstOrNull()
+        if (lan != null) startHostInternal(roomNameInput, customRoomCode, false, lan, true)
+        else {
+            val manual = hotspotManager.manualHotspot()
+            if (manual.success) startHostInternal(roomNameInput, customRoomCode, false, manual.hostIp)
+            else startHostHotspot(roomNameInput, customRoomCode)
+        }
+    }
+
+    fun startHostHotspot(roomNameInput: String, customRoomCode: String) =
+        startHostInternal(roomNameInput, customRoomCode, true)
 
     fun startManualHotspotHost(roomName: String, code: String) {
         val result = hotspotManager.manualHotspot()
@@ -860,19 +872,12 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startLanHost(roomName: String, code: String, explicitIp: String? = null) {
-        val cm = appContext.getSystemService(ConnectivityManager::class.java)
-        val wifiIps = cm.allNetworks.flatMap { n ->
-            val cap = cm.getNetworkCapabilities(n)
-            if (cap?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true || cap?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true)
-                cm.getLinkProperties(n)?.linkAddresses?.mapNotNull { la -> (la.address as? java.net.Inet4Address)?.takeIf { it.isSiteLocalAddress }?.hostAddress } ?: emptyList()
-            else emptyList()
-        }
-        val ip = explicitIp ?: wifiIps.firstOrNull()
+        val ip = explicitIp ?: ConnectedLanNetworks.ips(appContext).firstOrNull()
         if (ip.isNullOrBlank()) { reportHybridStatus("Sambungkan HP ke router Wi-Fi lokal terlebih dahulu."); return }
-        startHostInternal(roomName, code, false, ip)
+        startHostInternal(roomName, code, false, ip, true)
     }
 
-    private fun startHostInternal(roomNameInput: String, customRoomCode: String, useHotspot: Boolean, explicitIp: String = "") {
+    private fun startHostInternal(roomNameInput: String, customRoomCode: String, useHotspot: Boolean, explicitIp: String = "", existingLan: Boolean = false) {
         stopAllConnections()
         val epoch = transportEpoch
         val roomName = roomNameInput.trim().uppercase().take(16).ifBlank { "POSKO-01" }
@@ -884,7 +889,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 connectionRole = ConnectionRole.HOST,
                 connectionState = ConnectionState.STARTING_HOST,
-                connectionMessage = if (useHotspot) "Menyiapkan Hotspot Wi-Fi lokal..." else "Menyiapkan Host pada LAN yang tersedia...",
+                connectionMessage = if (useHotspot) "Menyiapkan Hotspot Wi-Fi lokal..." else if (existingLan) "Menyiapkan Host pada Wi-Fi LAN yang ada..." else "Menyiapkan Host hotspot manual...",
                 hostDisconnectAlert = null,
                 simulationEnabled = false,
             )
@@ -900,6 +905,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             val info = HotspotInfo(
                 active = true,
                 isLocalOnlyHotspot = result.isLocalOnlyHotspot,
+                existingLan = existingLan,
                 ssid = result.ssid,
                 passphrase = result.passphrase,
                 hostIp = ip,
@@ -997,13 +1003,13 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
                     signalBars = 4,
                     latencyMs = 0,
                     hotspotInfo = info,
-                    localIpCandidates = Protocol.getLocalIpv4Candidates(),
+                    localIpCandidates = ConnectedLanNetworks.ips(appContext),
                 )
             }
         }
         if (useHotspot) hotspotManager.startHotspot(::startServer)
         else startServer(HotspotManager.HotspotResult(success = true, hostIp = explicitIp,
-            fallbackNote = "LAN / extended Wi-Fi aktif; tidak perlu membuat hotspot baru."))
+            fallbackNote = if (existingLan) "Anggota bergabung ke Wi-Fi/router yang sama. Hotspot baru tidak dibuat." else "Anggota bergabung ke hotspot manual HP ini."))
     }
 
     // ---------------------------------------------------------

@@ -4,6 +4,20 @@ package com.example.core.network
 object LocalAddressSelector {
     data class Address(val iface: String, val ip: String)
 
+    data class Connected(val iface: String, val ip: String, val wifi: Boolean, val ethernet: Boolean,
+        val cellular: Boolean, val vpn: Boolean, val active: Boolean, val defaultRoute: Boolean)
+
+    /** Only Android's actual Wi-Fi/Ethernet transports are eligible for existing-LAN hosting. */
+    fun connectedLan(current: List<Connected>): List<String> =
+        current.filter { (it.wifi || it.ethernet) && !it.cellular && !it.vpn &&
+            !blockedInterface(it.iface) && privateIpv4(it.ip) }
+            .sortedWith(compareByDescending<Connected> { it.active }.thenByDescending { it.wifi }
+                .thenByDescending { it.defaultRoute }.thenBy { it.iface }.thenBy { it.ip })
+            .map { it.ip }.distinct()
+
+    fun nonLanIps(current: List<Connected>): Set<String> =
+        current.filter { it.cellular || it.vpn || (!it.wifi && !it.ethernet) }.map { it.ip }.toSet()
+
     fun privateIpv4(ip: String): Boolean {
         val n = ip.split('.').map { it.toIntOrNull() ?: return false }
         return n.size == 4 && n.all { it in 0..255 } &&
@@ -20,8 +34,8 @@ object LocalAddressSelector {
         current.filter { privateIpv4(it.ip) && !blockedInterface(it.iface) && wifiInterface(it.iface) }.distinct()
 
     /** Existing Wi-Fi station, cellular, VPN etc must not become the hotspot host. */
-    fun hotspot(current: List<Address>, before: Set<Address>, excluded: Set<String>, manual: Boolean): Address? {
-        val eligible = local(current).filter { it.iface !in excluded }
+    fun hotspot(current: List<Address>, before: Set<Address>, excluded: Set<String>, manual: Boolean, excludedIps: Set<String> = emptySet()): Address? {
+        val eligible = local(current).filter { it.iface !in excluded && it.ip !in excludedIps }
             .filterNot { it.iface.lowercase().startsWith("p2p") || it.iface.lowercase().startsWith("eth") || it.iface.lowercase().startsWith("rndis") }
         val accessPoints = eligible.filter { apInterface(it.iface) }
         val fresh = eligible.filter { it !in before }
