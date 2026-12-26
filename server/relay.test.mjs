@@ -70,3 +70,20 @@ test("room codec pinned: mismatched join rejected",async()=>{
     const [code,reason]=await once(a.ws,"close");assert.equal(code,1008);assert.match(reason.toString(),/codec/i);
   }finally{await relay.close();}
 });
+
+test("location ciphertext is forwarded only in sender's active channel and room",async()=>{
+  const {relay,url}=await fresh();
+  try {
+    const a=client(url,"alpha"),b=client(url,"bravo"),c=client(url,"charlie",2),d=client(url,"delta",1,"r2",other,"opus");
+    await Promise.all([a.join(),b.join(),c.join(),d.join()]);
+    await wait(50);for(const x of [a,b,c,d])x.frames.length=0;
+    a.send("LOCATION_UPDATE",{channel:1,ciphertext:"bad",latitude:1.5});
+    a.send("LOCATION_UPDATE",{channel:2,ciphertext:"ab".repeat(44)});
+    a.send("LOCATION_UPDATE",{channel:1,ciphertext:"cd".repeat(44),senderId:"impostor",latitude:1.5});
+    const received=await b.next(m=>m.type==="LOCATION_UPDATE");
+    assert.equal(received.senderId,"alpha");assert.equal(received.channel,1);
+    assert.equal(received.ciphertext,"cd".repeat(44));assert.equal(received.latitude,undefined);
+    await wait(150);assert.equal(b.frames.filter(m=>m.type==="LOCATION_UPDATE").length,0);
+    for(const x of [a,c,d])assert.equal(x.frames.filter(m=>m.type==="LOCATION_UPDATE").length,0);
+  } finally {await relay.close();}
+});

@@ -127,6 +127,11 @@ export function createRelay({ rooms, tls, maxClients = 128, maxRoomMembers = 24,
       case "PTT_RELEASE":release(room,peer,ch);break;
       case "CALL_ALERT":
         if(Date.now()-peer.lastChat>=500){peer.lastChat=Date.now();broadcast(room,{type:"CALL_ALERT",channel:ch,callSign:peer.callSign},p=>p!==peer&&p.channel===ch);}break;
+      case "LOCATION_UPDATE":{
+        // Opaque, fixed-size AES-GCM location packet. Room/channel and sender come from authenticated connection.
+        if(typeof m.ciphertext!=="string"||!/^[0-9a-f]{88}$/.test(m.ciphertext))return;
+        broadcast(room,{type:"LOCATION_UPDATE",channel:ch,senderId:peer.id,callSign:peer.callSign,ciphertext:m.ciphertext},p=>p!==peer&&p.channel===ch);break;
+      }
       case "CHAT_MSG":{
         const now=Date.now(),text=clean(m.text,256),id=clean(m.id,80);
         if(!text||!id||now-peer.lastChat<500)return;peer.lastChat=now;
