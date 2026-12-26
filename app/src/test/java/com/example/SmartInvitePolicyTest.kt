@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 class SmartInvitePolicyTest {
     @Test fun privateOnly() {
-        for (ip in listOf("192.168.1.5","10.1.2.3","172.16.0.1","169.254.10.3")) assertTrue(SmartInvitePolicy.validAddress(ip))
+        for (ip in listOf("192.168.50.20","10.1.2.3","172.16.0.1","169.254.10.3")) assertTrue(SmartInvitePolicy.validAddress(ip))
         for (ip in listOf("8.8.8.8","example.com","127.0.0.1","192.168.1.999","192.168.1.-1")) assertFalse(SmartInvitePolicy.validAddress(ip))
     }
     @Test fun codeBounded() {
