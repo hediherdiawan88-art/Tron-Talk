@@ -1,0 +1,52 @@
+name: Hybrid alpha validation
+
+on:
+  push:
+    branches: [hybrid-2.0-alpha01]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tron-talk-hybrid-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Test relay locally only
+        working-directory: server
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install Android SDK 37
+        shell: bash
+        run: |
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+      - name: Run Android unit tests and build unsigned-release-free debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: Tron-Talk-2.0-alpha01-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

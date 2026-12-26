@@ -41,3 +41,11 @@ Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka
 ## Build
 
 Branch masih menggunakan SDK 37, Gradle 9.3.1 dan AGP 9.1.1. Plugin cloud yang tidak digunakan (Google services, Secrets, KSP, pengunduh JDK otomatis) dilepas; proyek memakai JDK lokal. Debug keystore standar digunakan bila keystore AI Studio lokal tidak ada. Jangan commit signing key. Pemeriksaan unit dan loopback tidak menggantikan build APK dan uji perangkat.
+
+## Pemeriksaan 26 Desember 2026
+
+- Uji relay Node lokal: **3/3 lulus** (auth, floor/channel/room, replay dan codec).
+- Kompilasi inti Kotlin/Java terhadap Android SDK 37 dengan stub khusus untuk bagian AndroidX lifecycle/preferences: **lulus**, mencakup transport/crypto/audio, ViewModel dan layanan. Ini bukan build UI/APK lengkap.
+- Uji JVM codec/protocol, jitter, mesh control dan kebijakan fallback: **14/14 lulus**.
+- Build penuh lokal terhambat konfigurasi direktori Android SDK/AGP pada lingkungan build; belum ada APK yang diklaim berhasil.
+- Workflow CI branch ini mencoba pengujian SDK dan build debug tanpa deploy/server produksi atau signing key release. Cek status di Actions.
