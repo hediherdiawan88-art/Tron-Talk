@@ -37,6 +37,12 @@ import com.example.core.network.LocalDiscovery
 import com.example.core.network.Protocol
 import com.example.core.network.WalkieClient
 import com.example.core.network.WalkieHostServer
+import com.example.core.network.VoiceRelayBridge
+import com.example.domain.VoiceRelayStatus
+import java.net.InetAddress
+import java.net.DatagramSocket
+import java.net.NetworkInterface
+import java.net.Inet4Address
 import com.example.data.PreferencesRepository
 import com.example.domain.AppTab
 import com.example.domain.AudioOutputMode
@@ -72,6 +78,11 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
     private val audioEngine = PttAudioEngine(appContext)
     private val toneSynth = RadioToneSynthesizer()
     private val hotspotManager = HotspotManager(appContext)
+    private val relayHotspotManager = HotspotManager(appContext)
+    private var voiceRelay: VoiceRelayBridge? = null
+    private var relayStartJob: Job? = null
+    private var relayMonitorJob: Job? = null
+    private var relayEpoch = 0
     private val discovery = LocalDiscovery(appContext)
     private val peerId = UUID.randomUUID().toString()
 
@@ -226,6 +237,112 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
             } == true
         }
     }
+    /** Relay is still a normal authenticated CLIENT. It never creates a second Host room. */
+    fun startVoiceRelay(manualHotspot: Boolean = false) {
+        val state = _uiState.value
+        val local = lastLocal
+        if (state.connectionRole != ConnectionRole.CLIENT || state.connectionState != ConnectionState.CONNECTED || local == null) {
+            reportHybridStatus("Gabung ke Host lokal terlebih dahulu sebelum mengaktifkan relay.")
+            return
+        }
+        if (state.voiceRelay.active || state.voiceRelay.starting) return
+        val upstreamNetwork = localNetworkFor(local.ip)
+        if (upstreamNetwork == null) {
+            reportHybridStatus("Relay memerlukan jalur Wi-Fi upstream yang masih terhubung (bukan seluler/VPN).")
+            return
+        }
+        stopVoiceRelay()
+        val epoch = ++relayEpoch
+        val clientEpoch = transportEpoch
+        _uiState.update { it.copy(voiceRelay = VoiceRelayStatus(starting = true, upstreamIp = local.ip, status = "Menyiapkan dua jalur Wi-Fi…")) }
+        fun available(): Boolean = epoch == relayEpoch && clientEpoch == transportEpoch &&
+            _uiState.value.connectionRole == ConnectionRole.CLIENT &&
+            _uiState.value.connectionState == ConnectionState.CONNECTED &&
+            localNetworkFor(local.ip) == upstreamNetwork
+
+        fun onApReady(result: HotspotManager.HotspotResult) {
+            if (epoch != relayEpoch) return
+            if (!result.success || result.hostIp.isBlank()) {
+                stopVoiceRelay(result.fallbackNote ?: "IP hotspot relay belum ditemukan.")
+                return
+            }
+            if (!available()) {
+                stopVoiceRelay("Wi-Fi upstream terputus saat hotspot dinyalakan. HP perlu Wi-Fi STA + AP bersamaan.")
+                return
+            }
+            val upstream = runCatching { InetAddress.getByName(local.ip) }.getOrNull()
+            val downstream = runCatching { InetAddress.getByName(result.hostIp) }.getOrNull()
+            val cm = appContext.getSystemService(ConnectivityManager::class.java)
+            val upstreamLinks = cm.getLinkProperties(upstreamNetwork)?.linkAddresses?.filter { it.address is Inet4Address }.orEmpty()
+            val downLinks = downstream?.let { address ->
+                runCatching { NetworkInterface.getByInetAddress(address)?.interfaceAddresses.orEmpty() }.getOrDefault(emptyList())
+            }.orEmpty()
+            val overlap = upstream == null || downstream == null || upstream == downstream || upstreamLinks.isEmpty() ||
+                upstreamLinks.any { localPrefixMatches(it.address.address, downstream.address, it.prefixLength) } ||
+                downLinks.any { it.address is Inet4Address && localPrefixMatches(it.address.address, upstream.address, it.networkPrefixLength.toInt()) }
+            if (overlap || upstream == null || downstream == null) {
+                stopVoiceRelay("Subnet Wi-Fi upstream dan hotspot relay bertumpuk; gunakan dua jaringan lokal yang berbeda.")
+                return
+            }
+            val bridge = VoiceRelayBridge(
+                relayId = peerId,
+                downstreamAddress = downstream,
+                upstreamAddress = upstream,
+                upstreamControlPort = local.port,
+                requestedControlPort = HotspotInfo.DEFAULT_CONTROL_PORT,
+                requestedAudioPort = HotspotInfo.DEFAULT_AUDIO_PORT,
+                makeUpstreamTcp = { upstreamNetwork.socketFactory.createSocket() },
+                makeUpstreamUdp = { DatagramSocket().apply { try { upstreamNetwork.bindSocket(this) } catch (e: Exception) { close(); throw e } } },
+                listener = { message, members ->
+                    viewModelScope.launch {
+                        if (epoch == relayEpoch) {
+                            if (message.contains("berhenti")) stopVoiceRelay(message)
+                            else _uiState.update { it.copy(voiceRelay = it.voiceRelay.copy(members = members, status = message)) }
+                        }
+                    }
+                },
+            )
+            voiceRelay = bridge
+            relayStartJob = viewModelScope.launch {
+                val error = withContext(Dispatchers.IO) { runCatching { bridge.start() }.exceptionOrNull() }
+                if (epoch != relayEpoch) { bridge.close(); return@launch }
+                if (error != null || !available()) {
+                    stopVoiceRelay("Relay gagal: " + (error?.message ?: "jalur Wi-Fi upstream hilang"))
+                    return@launch
+                }
+                _uiState.update { it.copy(voiceRelay = VoiceRelayStatus(
+                    active = true, downstreamIp = result.hostIp, upstreamIp = local.ip,
+                    ssid = result.ssid, passphrase = result.passphrase, roomCode = local.code,
+                    hopDepth = bridge.hopDepth, status = "RELAY AKTIF · hop ${bridge.hopDepth}",
+                )) }
+                relayMonitorJob = viewModelScope.launch {
+                    while (isActive && epoch == relayEpoch) {
+                        delay(1500)
+                        val stillAssigned = Protocol.getLocalIpv4Candidates().contains(result.hostIp)
+                        if (!available() || !stillAssigned) {
+                            stopVoiceRelay("Relay dihentikan: koneksi upstream atau hotspot downstream hilang.")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if (manualHotspot) onApReady(relayHotspotManager.manualHotspot())
+        else relayHotspotManager.startHotspot(::onApReady)
+    }
+
+    fun stopVoiceRelay(message: String = "Relay suara nonaktif") {
+        relayEpoch++
+        relayStartJob?.cancel()
+        relayStartJob = null
+        relayMonitorJob?.cancel()
+        relayMonitorJob = null
+        voiceRelay?.close()
+        voiceRelay = null
+        relayHotspotManager.stopHotspot()
+        _uiState.update { it.copy(voiceRelay = VoiceRelayStatus(status = message)) }
+    }
+
     private fun startPreferLocalMonitor(epoch: Int) {
         preferLocalJob?.cancel()
         preferLocalJob = viewModelScope.launch {
@@ -792,6 +909,11 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
                 override fun onDisconnected(reason: String, hostShutdown: Boolean) {
                     if (epoch != transportEpoch) return
+                    viewModelScope.launch {
+                        if (epoch == transportEpoch && (_uiState.value.voiceRelay.active || _uiState.value.voiceRelay.starting)) {
+                            stopVoiceRelay("Relay dihentikan: Host upstream terputus.")
+                        }
+                    }
                     pttHeld = false
                     stopTransmitImmediate()
                     audioEngine.resetPlayback()
@@ -1040,6 +1162,7 @@ class TronTalkViewModel(application: Application) : AndroidViewModel(application
 
     fun stopAllConnections() {
         transportEpoch++
+        stopVoiceRelay()
         preferLocalJob?.cancel()
         preferLocalJob = null
         if (directInUse) { directInUse = false; wifiDirectLink.disconnect() }

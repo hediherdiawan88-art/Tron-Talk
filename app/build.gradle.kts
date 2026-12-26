@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.trontalk.rtxqvk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 3
-    versionName = "2.0.0-alpha02-ip"
+    versionCode = 4
+    versionName = "2.0.0-alpha03-relay"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -46,7 +46,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      applicationIdSuffix = ".hybridfix"
+      applicationIdSuffix = ".hybridrelay"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       if (file("${rootDir}/debug.keystore").exists()) signingConfig = signingConfigs.getByName("debugConfig")
@@ -114,6 +114,7 @@ dependencies {
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
+  testImplementation("org.json:json:20240303")
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
   androidTestImplementation(platform(libs.androidx.compose.bom))

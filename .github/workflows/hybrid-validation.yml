@@ -53,6 +53,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+      - name: Report real-socket integration tests
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          tests = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*VoiceRelayBridgeTest.xml"))
+          assert len(tests) == 1, "VoiceRelayBridgeTest result missing"
+          suite = ET.parse(tests[0]).getroot()
+          assert int(suite.get("tests", "0")) >= 2
+          assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
+          print("VoiceRelayBridgeTest:", suite.get("tests"), "tests passed (real TCP/UDP, root PTT, encrypted audio, 2-hop chain)")
+          PY
       - name: Verify package and signature before upload
         shell: bash
         run: |
@@ -60,13 +71,13 @@ jobs:
           APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
           test -n "$APK"
           "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > /tmp/tron-badging.txt
-          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridfix'" /tmp/tron-badging.txt
-          grep -F "application-label:'TRON TALK 2.0 UJI IP'" /tmp/tron-badging.txt
+          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridrelay'" /tmp/tron-badging.txt
+          grep -F "application-label:'TRON TALK 2.0 UJI RELAY'" /tmp/tron-badging.txt
           "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
       - uses: actions/upload-artifact@v6
         if: success()
         with:
-          name: Tron-Talk-2.0-alpha02-IP-debug
+          name: Tron-Talk-2.0-alpha03-relay-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7

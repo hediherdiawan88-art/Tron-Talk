@@ -137,6 +137,8 @@ class WalkieClient(
             val nonce = challenge.optString("nonce")
             val roomName = challenge.optString("roomName", "HOST")
             hostAudioPort = challenge.optInt("audioPort", HotspotInfo.DEFAULT_AUDIO_PORT)
+            if (hostAudioPort !in 1..65535) return false
+            localUdp.connect(s.inetAddress, hostAudioPort)
 
             val proof = RoomCrypto.computeAuthProof(roomCode, nonce, peerId)
             Protocol.writeJsonFrame(

@@ -117,7 +117,7 @@ fun ConnectionHubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedButton(onClick = onOpenHybrid, modifier = Modifier.fillMaxWidth().testTag("hybrid_radio_connect")) {
-                Text("HYBRID RADIO 2.0  ·  " + state.hybrid.mode.name)
+                Text("HYBRID RADIO 2.0  ·  " + state.hybrid.mode.name + if (state.voiceRelay.active) " · RELAY AKTIF" else "")
             }
             // Hero Banner Card with generated wireless HT illustration
             Surface(

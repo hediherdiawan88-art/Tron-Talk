@@ -55,19 +55,19 @@ class WalkieHostServer(
     private data class ClientSession(
         val id: String,
         val senderHash: Int,
-        var callSign: String,
-        var channel: Int,
+        @Volatile var callSign: String,
+        @Volatile var channel: Int,
         val socket: Socket,
         val output: DataOutputStream,
-        var udpAddress: InetAddress? = null,
-        var udpPort: Int = 0,
-        var lastSeenMs: Long = System.currentTimeMillis(),
+        val udpAddress: InetAddress,
+        val udpPort: Int,
+        @Volatile var lastSeenMs: Long = System.currentTimeMillis(),
     )
 
     private data class FloorLease(
         val speakerId: String,
         val callSign: String,
-        var expiresAtMs: Long,
+        @Volatile var expiresAtMs: Long,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,12 +75,14 @@ class WalkieHostServer(
 
     private val clients = ConcurrentHashMap<String, ClientSession>()
     private val channelFloors = ConcurrentHashMap<Int, FloorLease>()
+    private val floorLock = Any()
+    private val clientLock = Any()
     private val audioSeq = AtomicInteger(0)
 
     private var serverSocket: ServerSocket? = null
     private var audioSocket: DatagramSocket? = null
     private var discoverySocket: DatagramSocket? = null
-    private var running = false
+    @Volatile private var running = false
     private val jobs = mutableListOf<Job>()
 
     @Volatile
@@ -113,16 +115,16 @@ class WalkieHostServer(
         broadcastRoster()
     }
 
-    fun requestHostPtt(channel: Int): Pair<Boolean, String?> {
+    fun requestHostPtt(channel: Int): Pair<Boolean, String?> = synchronized(floorLock) {
         val now = System.currentTimeMillis()
         val lease = channelFloors[channel]
         if (lease != null && lease.expiresAtMs > now && lease.speakerId != hostPeerId) {
-            return false to lease.callSign
+            return@synchronized false to lease.callSign
         }
         channelFloors[channel] = FloorLease(hostPeerId, hostCallSign, now + FLOOR_LEASE_MS)
         broadcastFloor(channel, hostPeerId, hostCallSign)
         callbacks.onFloorChanged(channel, hostPeerId, hostCallSign)
-        return true to null
+        return@synchronized true to null
     }
 
     fun releaseHostPtt(channel: Int) {
@@ -131,9 +133,12 @@ class WalkieHostServer(
 
     fun sendHostAudio(channel: Int, encodedFrame: ByteArray) {
         val now = System.currentTimeMillis()
-        channelFloors[channel]?.let {
-            if (it.speakerId == hostPeerId) it.expiresAtMs = now + FLOOR_LEASE_MS
+        val permitted = synchronized(floorLock) {
+            val lease = channelFloors[channel]
+            if (lease?.speakerId != hostPeerId || lease.expiresAtMs <= now || channel != hostChannel) false
+            else { lease.expiresAtMs = now + FLOOR_LEASE_MS; true }
         }
+        if (!permitted) return
         val socket = audioSocket ?: return
         val encrypted = RoomCrypto.encrypt(encodedFrame, roomKey)
         val packetBytes = Protocol.encodeAudioPacket(
@@ -231,7 +236,8 @@ class WalkieHostServer(
 
             val joinReq = Protocol.readJsonFrame(input) ?: return
             if (joinReq.optString("type") != "JOIN") return
-            val peerId = joinReq.optString("peerId").ifBlank { UUID.randomUUID().toString() }
+            val peerId = joinReq.optString("peerId")
+            if (peerId.isBlank() || peerId.length > 80 || peerId == hostPeerId) return
             val proof = joinReq.optString("proof")
             if (!RoomCrypto.verifyAuthProof(roomCode, nonce, peerId, proof)) {
                 Protocol.writeJsonFrame(
@@ -246,6 +252,7 @@ class WalkieHostServer(
             val callSign = joinReq.optString("callSign", "UNIT").take(16)
             val channel = joinReq.optInt("channel", 1).coerceIn(1, 16)
             val clientUdpPort = joinReq.optInt("udpPort", 0)
+            if (clientUdpPort !in 1..65535) return
             val newSession = ClientSession(
                 id = peerId,
                 senderHash = peerId.hashCode(),
@@ -256,8 +263,19 @@ class WalkieHostServer(
                 udpAddress = socket.inetAddress,
                 udpPort = clientUdpPort,
             )
+            val accepted = synchronized(clientLock) {
+                if (clients.size >= 32 || newSession.senderHash == hostPeerId.hashCode() || clients.containsKey(peerId) || clients.values.any {
+                    it.senderHash == newSession.senderHash ||
+                        (it.udpAddress == newSession.udpAddress && it.udpPort == newSession.udpPort)
+                }) false
+                else { clients[peerId] = newSession; true }
+            }
+            if (!accepted) {
+                Protocol.writeJsonFrame(output, JSONObject().put("type", "JOIN_REJECTED")
+                    .put("reason", "ID atau endpoint sudah digunakan, atau ruang penuh"))
+                return
+            }
             session = newSession
-            clients[peerId] = newSession
 
             Protocol.writeJsonFrame(
                 output,
@@ -300,7 +318,7 @@ class WalkieHostServer(
                     }
 
                     "UDP_REGISTER" -> {
-                        newSession.udpPort = msg.optInt("udpPort", newSession.udpPort)
+                        if (msg.optInt("udpPort", newSession.udpPort) != newSession.udpPort) break
                     }
 
                     "UPDATE_PROFILE" -> {
@@ -334,8 +352,9 @@ class WalkieHostServer(
                         }
                     }
 
-                    "PTT_REQUEST" -> {
+                    "PTT_REQUEST" -> synchronized(floorLock) {
                         val ch = msg.optInt("channel", newSession.channel).coerceIn(1, 16)
+                        if (ch != newSession.channel) return@synchronized
                         val now = System.currentTimeMillis()
                         val existing = channelFloors[ch]
                         if (existing != null && existing.expiresAtMs > now && existing.speakerId != newSession.id) {
@@ -409,7 +428,7 @@ class WalkieHostServer(
             // client dropped
         } finally {
             session?.let { s ->
-                clients.remove(s.id)
+                synchronized(clientLock) { clients.remove(s.id, s) }
                 releaseFloorIfOwner(s.channel, s.id)
                 runCatching { s.socket.close() }
                 notifyRoster()
@@ -431,26 +450,23 @@ class WalkieHostServer(
                     val pkt = DatagramPacket(buf, buf.size)
                     socket.receive(pkt)
                     val decoded = Protocol.decodeAudioPacket(pkt.data, pkt.length) ?: continue
-                    val sender = clients.values.firstOrNull { it.senderHash == decoded.senderHash }
-                        ?: continue
-                    sender.udpAddress = pkt.address
-                    sender.udpPort = pkt.port
-                    sender.lastSeenMs = System.currentTimeMillis()
-
-                    val lease = channelFloors[decoded.channel]
-                    if (lease == null || lease.speakerId != sender.id) continue
-                    lease.expiresAtMs = System.currentTimeMillis() + FLOOR_LEASE_MS
-
-                    // Decrypt locally only if Host itself is listening on the same channel
-                    if (decoded.channel == hostChannel) {
-                        val plain = RoomCrypto.decrypt(decoded.encryptedPayload, roomKey)
-                        if (plain != null) {
-                            callbacks.onAudioReceived(decoded.channel, sender.callSign, plain, decoded.seq, decoded.senderHash)
-                        }
+                    val sender = clients.values.firstOrNull {
+                        it.senderHash == decoded.senderHash && it.udpAddress == pkt.address &&
+                            it.udpPort == pkt.port && it.channel == decoded.channel
+                    } ?: continue
+                    val plain = RoomCrypto.decrypt(decoded.encryptedPayload, roomKey) ?: continue
+                    val permitted = synchronized(floorLock) {
+                        val lease = channelFloors[decoded.channel]
+                        val now = System.currentTimeMillis()
+                        if (lease == null || lease.speakerId != sender.id || lease.expiresAtMs <= now) false
+                        else { lease.expiresAtMs = now + FLOOR_LEASE_MS; true }
                     }
-                    // Relay already-encrypted frame directly to other channel members
-                    val forwardBytes = pkt.data.copyOf(pkt.length)
-                    relayPacketToChannel(decoded.channel, sender.id, forwardBytes, socket)
+                    if (!permitted) continue
+                    sender.lastSeenMs = System.currentTimeMillis()
+                    if (decoded.channel == hostChannel) {
+                        callbacks.onAudioReceived(decoded.channel, sender.callSign, plain, decoded.seq, decoded.senderHash)
+                    }
+                    relayPacketToChannel(decoded.channel, sender.id, pkt.data.copyOf(pkt.length), socket)
                 } catch (_: SocketTimeoutException) {
                     // loop check
                 }
@@ -470,7 +486,7 @@ class WalkieHostServer(
     ) {
         clients.values.forEach { target ->
             if (target.id != excludePeerId && target.channel == channel) {
-                val addr = target.udpAddress ?: return@forEach
+                val addr = target.udpAddress
                 if (target.udpPort <= 0) return@forEach
                 runCatching {
                     socket.send(DatagramPacket(bytes, bytes.size, addr, target.udpPort))
@@ -512,7 +528,7 @@ class WalkieHostServer(
         while (running) {
             delay(400L)
             val now = System.currentTimeMillis()
-            channelFloors.entries.toList().forEach { (ch, lease) ->
+            synchronized(floorLock) { channelFloors.entries.toList().forEach { (ch, lease) ->
                 if (lease.expiresAtMs <= now) {
                     channelFloors.remove(ch, lease)
                     broadcastFloor(ch, null, null)
@@ -521,12 +537,12 @@ class WalkieHostServer(
                     }
                     notifyRoster()
                 }
-            }
+            } }
         }
     }
 
-    private fun releaseFloorIfOwner(channel: Int, peerId: String) {
-        val current = channelFloors[channel] ?: return
+    private fun releaseFloorIfOwner(channel: Int, peerId: String): Unit = synchronized(floorLock) {
+        val current = channelFloors[channel] ?: return@synchronized
         if (current.speakerId == peerId) {
             channelFloors.remove(channel)
             broadcastFloor(channel, null, null)

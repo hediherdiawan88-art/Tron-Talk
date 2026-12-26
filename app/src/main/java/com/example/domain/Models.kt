@@ -157,6 +157,19 @@ data class PermissionStatus(
     val hasNearbyWifiOrLocation: Boolean = false,
 )
 
+data class VoiceRelayStatus(
+    val starting: Boolean = false,
+    val active: Boolean = false,
+    val downstreamIp: String = "",
+    val upstreamIp: String = "",
+    val ssid: String = "",
+    val passphrase: String = "",
+    val roomCode: String = "",
+    val hopDepth: Int = 0,
+    val members: Int = 0,
+    val status: String = "Relay suara nonaktif",
+)
+
 data class TronTalkUiState(
     val currentTab: AppTab = AppTab.RADIO,
     val currentChannel: Int = 1,
@@ -187,4 +200,5 @@ data class TronTalkUiState(
     val showQrScanner: Boolean = false,
     val showCallSignDialog: Boolean = false,
     val hybrid: HybridStatus = HybridStatus(),
+    val voiceRelay: VoiceRelayStatus = VoiceRelayStatus(),
 )

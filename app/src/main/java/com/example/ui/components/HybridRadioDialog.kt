@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 import com.example.core.hybrid.HybridMode
 import com.example.core.hybrid.nearby.NearbyDiscovery
 import com.example.domain.TronTalkUiState
+import com.example.domain.ConnectionRole
+import com.example.domain.ConnectionState
 import com.example.viewmodel.TronTalkViewModel
 
 @Composable
@@ -74,6 +76,23 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
         } else vm.reportHybridStatus("Izin jaringan lokal tidak diberikan.")
     }
 
+    var relayManual by remember { mutableStateOf(false) }
+    val relayPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.all { it }) vm.startVoiceRelay(relayManual)
+        else vm.reportHybridStatus("Izin Wi-Fi/jaringan lokal diperlukan untuk relay.")
+    }
+    fun requestRelay(manual: Boolean) {
+        relayManual = manual
+        val needed = buildList {
+            if (!manual) {
+                val wifiPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+                if (ContextCompat.checkSelfPermission(context, wifiPermission) != PackageManager.PERMISSION_GRANTED) add(wifiPermission)
+            }
+            if (Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) add("android.permission.ACCESS_LOCAL_NETWORK")
+        }
+        if (needed.isEmpty()) vm.startVoiceRelay(manual) else relayPermissions.launch(needed.toTypedArray())
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("HYBRID RADIO 2.0 · UJI") },
@@ -102,6 +121,28 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
                     OutlinedButton(onClick = vm::connectConfiguredOnline, modifier = Modifier.fillMaxWidth()) { Text("Hubungkan Online") }
                 }
                 OutlinedButton(onClick = vm::returnToLocal, modifier = Modifier.fillMaxWidth()) { Text("Kembali ke Host Lokal") }
+                HorizontalDivider()
+                Text("RELAY SUARA MULTI-HOP · UJI", style = MaterialTheme.typography.titleMedium)
+                val relay = state.voiceRelay
+                Text(relay.status, color = if (relay.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                if (relay.active) {
+                    Text("Upstream: ${relay.upstreamIp} · hop ${relay.hopDepth} · anggota lewat relay: ${relay.members}")
+                    if (relay.ssid.isNotBlank()) Text("Wi-Fi downstream: ${relay.ssid}\nSandi: ${relay.passphrase}")
+                    else Text("Anggota sambungkan ke hotspot manual HP ini.")
+                    Text("IP Host untuk anggota: ${relay.downstreamIp}:45678\nKode ruangan: ${relay.roomCode}")
+                    Text("PTT tetap diputuskan oleh Host paling awal. Radio HP ini juga tetap anggota.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("A memulai Host; B bergabung ke A, lalu aktifkan relay di sini; C bergabung ke hotspot B dengan IP di atas dan kode ruang yang sama. Tidak perlu internet.")
+                    Text("Perlu Wi-Fi klien + hotspot bersamaan dan subnet berbeda; beberapa HP tidak mendukungnya. Bukan mesh otomatis universal.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (relay.active || relay.starting) {
+                    OutlinedButton(onClick = { vm.stopVoiceRelay() }, modifier = Modifier.fillMaxWidth()) { Text("Hentikan relay") }
+                } else {
+                    val joined = state.connectionRole == ConnectionRole.CLIENT && state.connectionState == ConnectionState.CONNECTED
+                    Button(onClick = { requestRelay(false) }, modifier = Modifier.fillMaxWidth(), enabled = joined) { Text("Aktifkan relay & hotspot") }
+                    OutlinedButton(onClick = { requestRelay(true) }, modifier = Modifier.fillMaxWidth(), enabled = joined) { Text("Relay via hotspot manual aktif") }
+                    if (!joined) Text("Hubungkan ke Host lokal dahulu.", style = MaterialTheme.typography.bodySmall)
+                }
                 HorizontalDivider()
                 Text("EXTENDED LAN", style = MaterialTheme.typography.titleMedium)
                 Text("Gunakan Wi-Fi/router/repeater/mesh tanpa internet. Host tidak membuat hotspot baru.")
@@ -149,7 +190,7 @@ fun HybridRadioDialog(state: TronTalkUiState, vm: TronTalkViewModel, onDismiss: 
                     discovery.stop(); nearAction(NearbyDiscovery.Transport.WIFI_DIRECT) { vm.hostWifiDirect(localName, localCode) }
                 }, modifier = Modifier.fillMaxWidth(), enabled = caps.wifiDirectSupported) { Text("Buat grup Wi-Fi Direct (uji)") }
                 OutlinedButton(onClick = vm::disconnectWifiDirect, modifier = Modifier.fillMaxWidth()) { Text("Putus grup Direct milik aplikasi") }
-                Text("NAN/BLE saat ini hanya discovery. Multi-hop adalah fondasi protokol kontrol, belum relay audio antar-HP.", style = MaterialTheme.typography.bodySmall)
+                Text("NAN/BLE saat ini hanya discovery. Relay suara menggunakan dua jalur Wi-Fi yang kompatibel, bukan audio BLE/NAN.", style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider()
                 Text("BACKGROUND & PTT FISIK", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

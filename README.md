@@ -75,3 +75,8 @@ Kode asli dan dokumentasi proyek yang dimiliki pengembang dilisensikan dengan **
 Font, dependency, Gradle Wrapper dan aset pihak ketiga tetap tunduk pada lisensi masing-masing. Lihat [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Lisensi MIT tidak mengalihkan hak merek dagang, dan tidak otomatis melisensikan ulang aset yang asalnya belum diverifikasi.
 
 **Pengembang:** Hedi Herdiawan · TRON TALK © 2026
+
+
+### Uji Hybrid 2.0
+
+Versi alpha mencakup Host/Client offline, Wi-Fi Direct, relay suara terarah antar-subnet (alpha03), dan opsi server relay WSS. Lihat [panduan dan batas pengujian](docs/HYBRID_2_0.md). Multi-hop Wi-Fi membutuhkan perangkat STA+AP bersamaan, bukan mesh otomatis BLE/NAN.

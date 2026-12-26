@@ -8,7 +8,7 @@ Tujuan: mempertahankan UI HT 1.0 dan komunikasi lokal mandiri, sekaligus membuka
 | Extended LAN (router/repeater/mesh Wi-Fi fisik) | Host pada Wi-Fi yang telah tersambung, tanpa membuat AP baru. Bergabung IP/QR. |
 | Wi-Fi Direct | Adapter Android createGroup / join terpilih melalui izin OS, IP group owner diteruskan ke host/client LAN. Uji hardware masih diperlukan. |
 | Wi-Fi Aware (NAN) & BLE | Discovery real, capability checks, timeout 90 detik, identitas sementara, opt-in. **Belum data path/audio NAN atau BLE.** |
-| Relay multi-hop | Protokol kontrol autentikasi, TTL ≤8, dedup, batas payload dan waktu hidup. Unit test menguji pengiriman ulang, loop/expiry/tamper. **Belum terhubung ke data path multi-radio atau relay audio antarponsel.** Router/mesh Wi-Fi fisik dapat memperluas LAN bila semua node satu jaringan. |
+| Relay suara multi-hop (alpha03) | B tetap Client terautentikasi upstream dan membuka AP downstream. Setiap anggota mendapat sesi TCP/UDP upstream tersendiri, cipher audio diteruskan tanpa decode ulang, floor tetap di Host akar. Maksimal 4 relay/hop, 8 anggota downstream langsung per relay. Perlu perangkat yang mampu Wi-Fi STA+AP bersamaan; bukan mesh BLE/NAN otomatis. |
 | Hybrid otomatis | Lokal dahulu, fallback ke WSS yang dikonfigurasi setelah Host hilang dan internet tervalidasi. Kembali ke Host lokal saat idle setelah probe, atau manual; autentikasi ulang. Tidak menyatukan dua ruangan yang berbeda secara diam-diam. |
 | Online (WebSocket relay) | Server Node + adapter Android; ruangan dengan token random 32-byte, kontrol PTT, channel, koneksi ulang, audio AES-GCM dan autentikasi. TLS/WSS wajib untuk klien. Server belum dideploy. |
 | Codec native Opus | Platform MediaCodec 48 kHz/24 kbps, untuk ruang online yang secara eksplisit ditetapkan Opus; JOIN_OK harus cocok. ADPCM tetap default/kompatibel dengan 1.0. Tidak mencampur format paket. Perlu uji perangkat. |
@@ -60,3 +60,15 @@ Run pertama 51932761357 berhenti sebelum kompilasi Android karena `sdkmanager` b
 - Untuk hotspot bawaan HP: hentikan Host, hidupkan hotspot dari pengaturan Android, lalu Hybrid → Mulai Host hotspot manual. Untuk kedua HP pada router yang sama: Hybrid → Mulai Host pada Wi-Fi sekarang.
 - Uji dengan data seluler aktif lalu mati, dua HP, dan bandingkan IP Host dengan gateway Wi-Fi pada HP anggota. Uji dua arah PTT. OEM tertentu mungkin menyembunyikan antarmuka AP; deteksi nyata masih perlu uji perangkat.
 - APK alpha02-IP memakai ID debug terpisah `.hybridfix` agar tidak menghapus APK alpha01 atau versi awal.
+
+
+### Alpha03 Relay suara nyata: A → B → C (uji)
+
+1. A: buat Host Wi-Fi lokal biasa, catat kode ruang. B: bergabung ke Wi-Fi/AP A dan JOIN dengan IP/kode A. Pastikan B berstatus terhubung.
+2. B: pada **Hybrid → Relay suara multi-hop → Aktifkan relay & hotspot**. Jika HP sudah mempunyai hotspot manual yang berjalan bersamaan dengan upstream Wi-Fi, pilih *Relay via hotspot manual aktif*. Aplikasi tidak membuka room kedua. Jika upstream hilang / IP bertumpuk, relay menolak aktif.
+3. B menampilkan **RELAY AKTIF**, alamat upstream/downstream, SSID/sandi (jika AP aplikasi), kode ruang asli, hop dan jumlah anggota yang benar-benar JOIN.
+4. C: sambung Wi-Fi hotspot B, masukkan IP Host downstream yang ditampilkan B, port **45678**, kode ruang A yang sama. C muncul sebagai peer sendiri di roster A. PTT, chat, CALL dan 16 channel tetap dikendalikan Host akar.
+5. Uji PTT A→C, C→A, B→C (radio B tetap Client), tombol PTT serentak (satu floor), salah kode, pindah channel, putus upstream dan hentikan relay. D dapat menjadi relay lanjutan bila perangkat mendukung; batas 4 relay pada satu rute.
+6. Uji radio dengan data seluler mati. Bila merek HP memutus Wi-Fi saat hotspot aktif, gunakan router/repeater/mesh fisik atau HP yang mendukung STA+AP bersamaan. BLE/Wi-Fi Aware masih discovery; tidak menjanjikan jangkauan atau roaming otomatis. Jangan gunakan aplikasi sebagai satu-satunya jalur keselamatan/darurat.
+
+Kontrol TCP HMAC JOIN/CALL/PTT asli diteruskan, audio AES-GCM diteruskan apa adanya; relay hanya menerjemahkan port UDP per sesi. Root menolak spoof endpoint, duplikat identitas/endpoint, tabrakan sender hash dan audio GCM tidak valid sebelum forwarding. Batas sesi dan hop membatasi loop; paket audio duplikat dalam window dibuang. Kode ruangan pendek tetap bukan keamanan kelas VPN/E2EE modern; khusus jaringan lokal tepercaya. Relay tidak meneruskan lalu lintas IP umum, bukan VPN. Wi-Fi STA/AP, termal, latar belakang, OEM dan kualitas audio perlu pengujian 3 HP sungguhan. APK menggunakan ID debug terpisah .hybridrelay dan dapat hidup berdampingan dengan versi sebelumnya.
