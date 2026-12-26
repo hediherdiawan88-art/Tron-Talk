@@ -16,8 +16,8 @@ import com.example.R
 /** Explicitly enabled from the visible Activity; never starts silently or after reboot. */
 class RadioForegroundService : Service() {
     companion object {
-        const val ACTION_START = "com.example.action.BACKGROUND_START"
-        const val ACTION_STOP = "com.example.action.BACKGROUND_STOP"
+        const val ACTION_START = "id.my.hediherdiawan.trontalk.action.BACKGROUND_START"
+        const val ACTION_STOP = "id.my.hediherdiawan.trontalk.action.BACKGROUND_STOP"
         private const val CHANNEL = "tron_radio_active"
         private const val NOTIFICATION_ID = 218
     }

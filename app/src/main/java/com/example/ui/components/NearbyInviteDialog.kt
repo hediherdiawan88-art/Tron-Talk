@@ -63,7 +63,8 @@ fun NearbyInviteDialog(roomName: String, invite: String?, onInvite: (String) -> 
     var approved by remember { mutableStateOf<String?>(null) }
     var remoteName by remember { mutableStateOf("") }
     var active by remember { mutableStateOf(true) }
-    val serviceId = "com.trontalk.invite.v1"
+    // Stable invitation protocol across release and debug builds; do not append .debug.
+    val serviceId = "id.my.hediherdiawan.trontalk.invite.v1"
     fun stop() {
         client.stopDiscovery()
         client.stopAdvertising()

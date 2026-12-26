@@ -9,30 +9,34 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.trontalk.rtxqvk"
+    applicationId = "id.my.hediherdiawan.trontalk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 7
-    versionName = "2.0.0-alpha06-smart"
+    versionCode = 8
+    versionName = "2.0.0-rc1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
+  // Release signing is optional for an unsigned source-validation build.
+  // For a distributable release use the same securely stored key on every release,
+  // providing all four variables locally or through protected CI secrets.
+  val signingEnv = listOf("KEYSTORE_PATH", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
+    .associateWith { System.getenv(it) }
+  val anyReleaseSigning = signingEnv.values.any { !it.isNullOrBlank() }
+  val completeReleaseSigning = signingEnv.values.all { !it.isNullOrBlank() }
+  require(!anyReleaseSigning || completeReleaseSigning) {
+    "Provide all four release signing environment variables, or none for an unsigned validation build."
+  }
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
-    }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    if (completeReleaseSigning) {
+      create("release") {
+        storeFile = file(signingEnv.getValue("KEYSTORE_PATH")!!)
+        check(storeFile!!.isFile) { "Release keystore does not exist." }
+        storePassword = signingEnv.getValue("STORE_PASSWORD")
+        keyAlias = signingEnv.getValue("KEY_ALIAS")
+        keyPassword = signingEnv.getValue("KEY_PASSWORD")
+      }
     }
   }
 
@@ -41,15 +45,10 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      if (completeReleaseSigning) signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      applicationIdSuffix = ".hybridsmart"
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      if (file("${rootDir}/debug.keystore").exists()) signingConfig = signingConfigs.getByName("debugConfig")
+      applicationIdSuffix = ".debug"
     }
   }
   compileOptions {

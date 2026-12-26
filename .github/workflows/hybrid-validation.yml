@@ -1,21 +1,21 @@
-name: Hybrid alpha validation
+name: Tron Talk Android validation
 
 on:
   push:
-    branches: [hybrid-2.0-alpha01]
+    branches: [main, hybrid-2.0-alpha01]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: tron-talk-hybrid-validation
+  group: tron-talk-android-validation-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -49,10 +49,16 @@ jobs:
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           test -f "$SDK_ROOT/platforms/android-37.0/android.jar"
           test -x "$SDK_ROOT/build-tools/37.0.0/apksigner"
-      - name: Run Android unit tests and build separate debug APK
+      - name: Test Android and build debug plus unsigned release
+        # This public CI intentionally never accesses private signing keys.
+        env:
+          KEYSTORE_PATH: ""
+          STORE_PASSWORD: ""
+          KEY_ALIAS: ""
+          KEY_PASSWORD: ""
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
       - name: Report real-socket integration tests
         run: |
           python3 - <<'PY'
@@ -89,20 +95,45 @@ jobs:
               assert int(suite.get("failures", "0")) == int(suite.get("errors", "0")) == int(suite.get("skipped", "0")) == 0
               print(class_name + ":", suite.get("tests"), "tests passed")
           PY
-      - name: Verify package and signature before upload
+      - name: Verify final application IDs, labels, and signatures
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
-          test -n "$APK"
-          "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > /tmp/tron-badging.txt
-          grep -F "package: name='com.aistudio.trontalk.rtxqvk.hybridsmart'" /tmp/tron-badging.txt
-          grep -F "application-label:'TRON TALK 2.0 UJI SMART'" /tmp/tron-badging.txt
-          "$SDK_ROOT/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
+          TOOLS="$SDK_ROOT/build-tools/37.0.0"
+          DEBUG="$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" -print -quit)"
+          RELEASE="$(find app/build/outputs/apk/release -maxdepth 1 -name "*unsigned.apk" -print -quit)"
+          test -n "$DEBUG"
+          test -n "$RELEASE"
+          "$TOOLS/aapt2" dump badging "$DEBUG" > /tmp/tron-debug-badging.txt
+          "$TOOLS/aapt2" dump badging "$RELEASE" > /tmp/tron-release-badging.txt
+          grep -F "package: name='id.my.hediherdiawan.trontalk.debug'" /tmp/tron-debug-badging.txt
+          grep -F "package: name='id.my.hediherdiawan.trontalk'" /tmp/tron-release-badging.txt
+          grep -F "versionCode='8' versionName='2.0.0-rc1'" /tmp/tron-debug-badging.txt
+          grep -F "versionCode='8' versionName='2.0.0-rc1'" /tmp/tron-release-badging.txt
+          grep -F "application-label:'TRON TALK (UJI)'" /tmp/tron-debug-badging.txt
+          grep -F "application-label:'TRON TALK'" /tmp/tron-release-badging.txt
+          grep -F "launchable-activity: name='com.example.MainActivity'" /tmp/tron-debug-badging.txt
+          grep -F "launchable-activity: name='com.example.MainActivity'" /tmp/tron-release-badging.txt
+          "$TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$RELEASE" > /tmp/tron-release-manifest.txt
+          grep -F "com.example.TronTalkApplication" /tmp/tron-release-manifest.txt
+          grep -F "com.example.core.hybrid.RadioForegroundService" /tmp/tron-release-manifest.txt
+          "$TOOLS/apksigner" verify --verbose --print-certs "$DEBUG"
+          if "$TOOLS/apksigner" verify "$RELEASE"; then
+            echo "Release unexpectedly signed in CI; aborting."
+            exit 1
+          fi
+          echo "Unsigned release ID and manifest verified. Release requires secure local signing."
       - uses: actions/upload-artifact@v6
         if: success()
         with:
-          name: Tron-Talk-2.0-alpha06-smart-debug
+          name: Tron-Talk-2.0.0-rc1-debug-test-only
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          name: Tron-Talk-2.0.0-rc1-unsigned-release
+          path: app/build/outputs/apk/release/*unsigned.apk
           if-no-files-found: error
           retention-days: 7

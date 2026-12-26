@@ -18,5 +18,6 @@ class ExampleInstrumentedTest {
     // Context of the app under test.
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext
     assertEquals(BuildConfig.APPLICATION_ID, appContext.packageName)
+    assertTrue(BuildConfig.APPLICATION_ID in setOf("id.my.hediherdiawan.trontalk", "id.my.hediherdiawan.trontalk.debug"))
   }
 }

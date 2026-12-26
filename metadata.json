@@ -1,6 +1,6 @@
 {
   "name": "TRON TALK",
-  "description": "Walkie-talkie offline lokal via Wi-Fi hotspot dengan Push-to-Talk half-duplex, 16 channel, dan antarmuka HT taktis.",
+  "description": "Walkie-talkie Android lokal tanpa internet dengan PTT, Smart Connect, relay multi-hop, 16 channel dan peta anggota opsional.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
